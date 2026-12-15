@@ -108,10 +108,11 @@ if ($Launch) {
         Write-Warning "Launch-Claude.ps1 not found ($launcher); armed but not launched."
         return
     }
-    if ($configDir) {
-        & $launcher -ProfileDir $dataDir -ConfigDir $configDir
-    } else {
-        & $launcher -ProfileDir $dataDir
-    }
+    $launchArgs = @{ ProfileDir = $dataDir }
+    if ($configDir) { $launchArgs.ConfigDir = $configDir }
+    # Keep the profile's own taskbar button (see AppId.ps1) unless the tray's
+    # "group all profiles" mode is on.
+    if ($resolved -ne 'default' -and $cfg.taskbar -ne 'grouped') { $launchArgs.ProfileName = $resolved }
+    & $launcher @launchArgs
     Write-Host "Launched [$resolved]. Start the login now; the callback will route here." -ForegroundColor Cyan
 }

@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    Installs "clones" of the Claude Desktop app: one isolated profile + one
-    desktop shortcut per account, and (optionally) a claude:// login router so
+    Installs isolated Claude Desktop profiles (one per account), a system-tray
+    launcher to open any of them, and (optionally) a claude:// login router so
     browser-SSO callbacks land in the profile you intend.
 
 .DESCRIPTION
@@ -14,12 +14,16 @@
             data dir (kept under %APPDATA% so the Cowork VM works -- see the note
             in the loop below) and a ~\.claude-<name> config dir.
         Both are overridable per profile via -DataDir / -ConfigDir hashtables.
-      * copies the launcher + router scripts into -InstallDir\bin (so the
-        shortcuts keep working even if you delete this repo),
-      * writes profiles.json into bin\ so Arm-ClaudeLogin.ps1 and
-        Test-ClaudeRouting.ps1 know each profile's directories,
-      * creates a "Claude (<Name>)" shortcut on your Desktop that opens the app
-        with that profile, using the real Claude icon,
+      * copies the launcher, tray + router scripts into -InstallDir\bin (so
+        everything keeps working even if you delete this repo),
+      * writes profiles.json into bin\ -- the profile registry the tray,
+        Arm-ClaudeLogin.ps1 and Test-ClaudeRouting.ps1 read. Profiles already
+        in it (e.g. added from the tray) are kept, so re-running is a refresh,
+      * unless -NoTray: creates a "Claude Profiles" Start-menu shortcut for the
+        tray launcher, starts it with Windows (unless -NoTrayAutostart) and
+        (re)starts it now,
+      * only with -DesktopShortcuts: creates a "Claude (<Name>)" desktop
+        shortcut per profile (the pre-tray way of launching; pinnable),
       * unless -NoProtocolRouting: registers a chooseable claude:// handler (the
         shim), then prints the ONE manual Settings step needed to activate it.
 
@@ -28,13 +32,16 @@
     profile to bind it to the stock login.
 
 .PARAMETER Profile
-    One or more profile names. Default: Main, Dev.
+    One or more profile names to create or refresh. Default: the profiles
+    already in profiles.json, or Main, Dev on a first install. Profiles in
+    profiles.json that are not named here are kept as they are.
 
 .PARAMETER DefaultProfile
     Which declared profile (if any) binds to the STOCK paths (%APPDATA%\Claude +
     default ~\.claude). Use 'None' (default) for no such binding -- every profile
     gets its own isolated dirs. Example: -DefaultProfile Dev makes Dev
     reuse the already-signed-in account and isolates the rest.
+    Default: whatever profiles.json already records, else None.
 
 .PARAMETER ReuseDefaultForWork
     DEPRECATED compatibility alias for -DefaultProfile Main. Ignored if
@@ -63,10 +70,35 @@
 .PARAMETER LoginShortcuts
     Also create a "Claude (<name>) - Sign in" desktop shortcut per profile that
     arms the router for that profile and opens it, ready for a browser login.
+    (The tray's "Sign in" item does the same without a shortcut.)
+
+.PARAMETER DesktopShortcuts
+    Also create a "Claude (<Name>)" desktop shortcut per profile. Off by default:
+    the tray replaces them.
+
+.PARAMETER RemoveDesktopShortcuts
+    Delete the "Claude (<Name>)" and "Claude (<Name>) - Sign in" desktop
+    shortcuts of every profile (e.g. left over from before the tray existed),
+    except the kinds this run is asked to create.
+
+.PARAMETER NoTray
+    Do not install, register or start the tray launcher.
+
+.PARAMETER NoTrayAutostart
+    Install the tray, but do not start it with Windows.
 
 .EXAMPLE
     .\Setup.ps1
-    # Creates "Claude (Main)" and "Claude (Dev)"; no stock binding.
+    # First run: profiles Main and Dev, no stock binding, tray installed.
+    # Later runs: refreshes the profiles already in profiles.json.
+
+.EXAMPLE
+    .\Setup.ps1 -Profile Client
+    # Adds (or refreshes) the Client profile; existing profiles are kept.
+
+.EXAMPLE
+    .\Setup.ps1 -RemoveDesktopShortcuts
+    # Refresh, and clear the old per-profile desktop shortcuts.
 
 .EXAMPLE
     .\Setup.ps1 -Profile Dev,Main -DefaultProfile Dev
@@ -78,18 +110,34 @@
 #>
 [CmdletBinding()]
 param(
-    [string[]]$Profile = @('Main', 'Dev'),
+    [string[]]$Profile,
     [string]$DefaultProfile = 'None',
     [switch]$ReuseDefaultForWork,
     [string]$InstallDir = (Join-Path $env:USERPROFILE 'ClaudeProfiles'),
     [hashtable]$ConfigDir = @{},
     [hashtable]$DataDir = @{},
     [switch]$NoProtocolRouting,
-    [switch]$LoginShortcuts
+    [switch]$LoginShortcuts,
+    [switch]$DesktopShortcuts,
+    [switch]$RemoveDesktopShortcuts,
+    [switch]$NoTray,
+    [switch]$NoTrayAutostart
 )
 
 $ErrorActionPreference = 'Stop'
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $scriptRoot 'ProfileStore.ps1')
+
+# --- existing profile registry (a re-run refreshes, never forgets) ---------
+$profilesJson = Join-Path (Join-Path $InstallDir 'bin') 'profiles.json'
+$store = Read-ProfileStore -Path $profilesJson
+if (-not $Profile) {
+    $Profile = if ($store.profiles.Count) { @($store.profiles.Keys) } else { @('Main', 'Dev') }
+}
+if (-not $PSBoundParameters.ContainsKey('DefaultProfile') -and -not $ReuseDefaultForWork -and
+    $store.defaultProfile -and $store.defaultProfile -ne 'None') {
+    $DefaultProfile = [string]$store.defaultProfile
+}
 
 # --- normalise -Profile ----------------------------------------------------
 # `powershell.exe -ExecutionPolicy Bypass -File Setup.ps1 -Profile Main,Dev`
@@ -113,9 +161,11 @@ if (-not $PSBoundParameters.ContainsKey('DefaultProfile') -and $ReuseDefaultForW
 }
 if ($DefaultProfile -ne 'None' -and $Profile -notcontains $DefaultProfile) {
     # Case-insensitive tolerance: normalise to the declared spelling if it matches.
-    $hit = $Profile | Where-Object { $_ -ieq $DefaultProfile } | Select-Object -First 1
+    # A profile already in profiles.json counts as declared too.
+    $known = @($Profile) + @($store.profiles.Keys)
+    $hit = $known | Where-Object { $_ -ieq $DefaultProfile } | Select-Object -First 1
     if ($hit) { $DefaultProfile = $hit }
-    else { throw "-DefaultProfile '$DefaultProfile' is not in -Profile ($($Profile -join ', '))." }
+    else { throw "-DefaultProfile '$DefaultProfile' is not in -Profile ($($known -join ', '))." }
 }
 
 # Extracts the highest-resolution icon out of an .exe into a standalone .ico.
@@ -202,13 +252,13 @@ Write-Host "Found Claude $($pkg.Version) at $($pkg.InstallLocation)" -Foreground
 # --- Copy launcher + router scripts to a stable location -------------------
 $binDir = Join-Path $InstallDir 'bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-foreach ($f in 'Launch-Claude.ps1', 'launch.vbs', 'AppId.ps1', 'ClaudeOpenShim.ps1', 'Arm-ClaudeLogin.ps1') {
+foreach ($f in 'Launch-Claude.ps1', 'launch.vbs', 'AppId.ps1', 'ProfileStore.ps1',
+               'ClaudeTray.ps1', 'tray.vbs', 'ClaudeOpenShim.ps1', 'Arm-ClaudeLogin.ps1') {
     Copy-Item (Join-Path $scriptRoot $f) $binDir -Force
 }
 $vbs         = Join-Path $binDir 'launch.vbs'
 $shimPath    = Join-Path $binDir 'ClaudeOpenShim.ps1'
 $armPath     = Join-Path $binDir 'Arm-ClaudeLogin.ps1'
-$profilesJson = Join-Path $binDir 'profiles.json'
 
 # --- Extract the Claude icon to a STABLE path (survives app updates) -------
 # See Export-AppIcon above for why pointing IconLocation at the versioned
@@ -228,10 +278,33 @@ if (Export-AppIcon -ExePath $iconExe -IcoPath $icoPath) {
 # work, they just all share one taskbar button.
 . (Join-Path $binDir 'AppId.ps1')
 
-# --- Create a profile + desktop shortcut for each name --------------------
+# --- Create/refresh each profile (+ optional desktop shortcuts) ------------
 $desktop = [Environment]::GetFolderPath('Desktop')
 $wsh = New-Object -ComObject WScript.Shell
-$profileMap = [ordered]@{}
+$profileMap = $store.profiles
+
+# Optional "Sign in" shortcut: arm the router for a profile, then launch it.
+function New-SignInShortcut {
+    param([string]$Name)
+    $signLnk = Join-Path $desktop "Claude ($Name) - Sign in.lnk"
+    $ssc = $wsh.CreateShortcut($signLnk)
+    $ssc.TargetPath = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $ssc.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Profile "{1}" -Launch' -f $armPath, $Name
+    $ssc.IconLocation = $iconLocation
+    $ssc.Description = "Arm the claude:// router for the $Name profile, then open it to sign in"
+    $ssc.WorkingDirectory = $binDir
+    $ssc.Save()
+    Write-Host "  -> created sign-in shortcut: $signLnk" -ForegroundColor Cyan
+}
+
+# Only one profile may own the stock paths: if the default moved, re-isolate
+# the previous owner (it keeps its name, gets its own Claude-<name> dirs).
+foreach ($other in @($profileMap.Keys)) {
+    if ($profileMap[$other].isDefault -and -not ($DefaultProfile -ne 'None' -and $other -ieq $DefaultProfile)) {
+        $profileMap[$other] = Get-DerivedProfilePaths -Name $other
+        Write-Warning "[$other] no longer owns the stock login; it now uses $($profileMap[$other].dataDir)."
+    }
+}
 
 # NOTE: the per-profile locals below are deliberately NOT called $dataDir /
 # $configDir. PowerShell variable names are case-INSENSITIVE, so those would be
@@ -244,6 +317,11 @@ foreach ($name in $Profile) {
         $profileData   = Join-Path $env:APPDATA 'Claude'
         $profileConfig = ''   # stock ~\.claude; do NOT set CLAUDE_CONFIG_DIR
         Write-Host "  [$name] reuses the stock login at $profileData"
+    } elseif ($profileMap.Contains($name) -and -not $profileMap[$name].isDefault) {
+        # Already registered (by an earlier run or the tray): keep its folders.
+        $profileData   = $profileMap[$name].dataDir
+        $profileConfig = $profileMap[$name].configDir
+        Write-Host "  [$name] existing profile at $profileData"
     } else {
         # IMPORTANT: isolated profiles must live directly under %APPDATA% (NOT an
         # arbitrary folder such as -InstallDir). Claude Desktop's "Cowork" feature
@@ -253,8 +331,9 @@ foreach ($name in $Profile) {
         # provisions the VM under the data dir but the VM service looks under
         # %APPDATA% and dies with "VHDX file not found". Deriving
         # %APPDATA%\Claude-<name> satisfies this by construction.
-        $profileData   = Join-Path $env:APPDATA "Claude-$name"
-        $profileConfig = Join-Path $env:USERPROFILE (".claude-" + $name.ToLower())
+        $derived       = Get-DerivedProfilePaths -Name $name
+        $profileData   = $derived.dataDir
+        $profileConfig = $derived.configDir
         Write-Host "  [$name] isolated profile at $profileData"
     }
 
@@ -274,9 +353,12 @@ foreach ($name in $Profile) {
         isDefault = [bool]$isDefault
     }
 
-    # Main launch shortcut. The 3rd wscript argument is the profile name, which
-    # is what gives this instance its own taskbar button (see AppId.ps1); the
-    # 2nd is passed empty for the stock-paths profile, which has no config dir.
+    if ($LoginShortcuts -and -not $NoProtocolRouting) { New-SignInShortcut -Name $name }
+    if (-not $DesktopShortcuts) { continue }
+
+    # Desktop launch shortcut. The 3rd wscript argument is the profile name,
+    # which is what gives this instance its own taskbar button (see AppId.ps1);
+    # the 2nd is passed empty for the stock-paths profile, which has no config dir.
     $lnkPath = Join-Path $desktop "Claude ($name).lnk"
     $sc = $wsh.CreateShortcut($lnkPath)
     $sc.TargetPath = Join-Path $env:WINDIR 'System32\wscript.exe'
@@ -296,29 +378,53 @@ foreach ($name in $Profile) {
         Write-Warning "  Shortcut created, but its taskbar identity could not be set: $_"
         Write-Host "  -> created shortcut: $lnkPath" -ForegroundColor Cyan
     }
+}
 
-    # Optional "Sign in" shortcut: arm the router for this profile, then launch.
-    if ($LoginShortcuts -and -not $NoProtocolRouting) {
-        $signLnk = Join-Path $desktop "Claude ($name) - Sign in.lnk"
-        $ssc = $wsh.CreateShortcut($signLnk)
-        $ssc.TargetPath = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $ssc.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Profile "{1}" -Launch' -f $armPath, $name
-        $ssc.IconLocation = $iconLocation
-        $ssc.Description = "Arm the claude:// router for the $name profile, then open it to sign in"
-        $ssc.WorkingDirectory = $binDir
-        $ssc.Save()
-        Write-Host "  -> created sign-in shortcut: $signLnk" -ForegroundColor Cyan
+# --- Write profiles.json (shared contract for tray/Arm/Test scripts) -------
+$store.defaultProfile = $DefaultProfile
+$store.profiles       = $profileMap
+Save-ProfileStore -Store $store -Path $profilesJson
+Write-Host "Wrote profile map: $profilesJson ($($profileMap.Count) profiles)"
+
+# --- Old per-profile desktop shortcuts --------------------------------------
+$leftover = @(foreach ($name in $profileMap.Keys) {
+    foreach ($suffix in '', ' - Sign in') {
+        $lnk = Join-Path $desktop "Claude ($name)$suffix.lnk"
+        $wanted = if ($suffix) { $LoginShortcuts } else { $DesktopShortcuts }
+        if ((Test-Path $lnk) -and -not $wanted) { $lnk }
     }
+})
+if ($RemoveDesktopShortcuts) {
+    foreach ($lnk in $leftover) {
+        Remove-Item $lnk -Force
+        Write-Host "  removed desktop shortcut: $lnk" -ForegroundColor Yellow
+    }
+} elseif ($leftover -and -not $NoTray) {
+    Write-Host ""
+    Write-Host "The tray now launches every profile. These desktop shortcuts are no longer needed:" -ForegroundColor Yellow
+    $leftover | ForEach-Object { Write-Host "  $_" }
+    Write-Host "Re-run with -RemoveDesktopShortcuts to delete them (unpin taskbar copies by hand)."
 }
 
-# --- Write profiles.json (shared contract for Arm/Test scripts) ------------
-$profilesObj = [ordered]@{
-    defaultProfile = $DefaultProfile
-    generated      = (Get-Date -Format s)
-    profiles       = $profileMap
+# --- Tray launcher ----------------------------------------------------------
+if (-not $NoTray) {
+    New-TrayShortcut -Path (Get-TrayShortcutPath -Kind StartMenu) -BinDir $binDir
+    Write-Host "Start-menu shortcut: $(Get-TrayShortcutPath -Kind StartMenu)" -ForegroundColor Cyan
+    $startupLnk = Get-TrayShortcutPath -Kind Startup
+    if ($NoTrayAutostart) {
+        if (Test-Path $startupLnk) { Remove-Item $startupLnk -Force }
+    } else {
+        New-TrayShortcut -Path $startupLnk -BinDir $binDir
+        Write-Host "Starts with Windows: $startupLnk" -ForegroundColor Cyan
+    }
+
+    # Restart so a refreshed ClaudeTray.ps1 takes effect. Only the tray's own
+    # PowerShell process is stopped; Claude windows are untouched.
+    Get-TrayProcess | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') `
+        -ArgumentList ('"{0}"' -f (Join-Path $binDir 'tray.vbs'))
+    Write-Host "Tray launcher started: look for the Claude icon in the notification area (it may be under '^')." -ForegroundColor Green
 }
-$profilesObj | ConvertTo-Json -Depth 5 | Set-Content $profilesJson -Encoding UTF8
-Write-Host "Wrote profile map: $profilesJson"
 
 # --- Register the claude:// login router (unless opted out) ----------------
 if ($NoProtocolRouting) {
@@ -384,6 +490,7 @@ if ($NoProtocolRouting) {
     Write-Host " To route a login:  bin\Arm-ClaudeLogin.ps1 -Profile <name> -Launch"
 }
 
+if ($DesktopShortcuts) {
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Yellow
 Write-Host " Pinning to the taskbar" -ForegroundColor Yellow
@@ -400,7 +507,12 @@ Write-Host " Or, with a profile already running: right-click its taskbar"
 Write-Host " button > Pin to taskbar. That works too -- each window is"
 Write-Host " stamped with a relaunch command for its own profile."
 Write-Host "============================================================" -ForegroundColor Yellow
+}
 Write-Host ""
-Write-Host "Done. Open each shortcut and sign in to the matching account." -ForegroundColor Green
-Write-Host "Tip: clicking a shortcut again just focuses that profile's window (single instance per profile)."
-Write-Host "Tip: each profile gets its OWN taskbar button, labelled 'Claude (<name>)'."
+if ($NoTray) {
+    Write-Host "Done. Open each profile and sign in to the matching account." -ForegroundColor Green
+} else {
+    Write-Host "Done. Click the Claude tray icon, pick a profile, and sign in to the matching account." -ForegroundColor Green
+    Write-Host "Tip: add more profiles straight from the tray (Add profile...)."
+}
+Write-Host "Tip: opening a running profile again just focuses its window (single instance per profile)."

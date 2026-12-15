@@ -1,4 +1,4 @@
-# CLAUDE.md — claude-desktop-clone
+# CLAUDE.md — claude-windows-multiprofile
 
 Guidance for Claude Code (or any AI assistant) working in this repository.
 
@@ -8,7 +8,11 @@ A small Windows tool to run **multiple isolated instances of the Claude Desktop
 app**, one per account. It does **not** modify or repackage the Claude app — it
 only launches the officially installed MSIX app with Chromium's
 `--user-data-dir` flag so each instance gets its own single-instance lock and
-its own login.
+its own login. Profiles are opened from one system-tray launcher
+(`ClaudeTray.ps1`) driven by a profile registry (`bin\profiles.json`).
+
+Remotes: `origin` = github.com/bluebasher/claude-windows-multiprofile (this
+fork), `upstream` = github.com/fredless/claude-windows-multiprofile.
 
 ## Core mechanism (do not break this)
 
@@ -82,6 +86,30 @@ Notes for changes here:
 - Windows blocks *scripted* taskbar pinning by design. Do not try to fake it by
   writing the `Taskband` registry blob -- print instructions instead.
 
+## Tray launcher + profile registry
+
+- `bin\profiles.json` is the **single source of truth** for which profiles
+  exist (`profiles.<Name>.dataDir/configDir/isDefault`, plus top-level
+  `defaultProfile` and `taskbar` = `separate|grouped`). Read/write it only via
+  `ProfileStore.ps1` (`Read-ProfileStore` / `Save-ProfileStore`), which keeps
+  unknown keys. `Arm-ClaudeLogin.ps1` also reads it.
+- `Setup.ps1` **merges** into the registry: profiles not named in `-Profile`
+  are kept, recorded folders are kept, and with no `-Profile` it refreshes the
+  existing set. Never make a re-run forget tray-added profiles.
+- `ClaudeTray.ps1` rebuilds its menu from the registry on every open and
+  launches only through `launch.vbs` -> `Launch-Claude.ps1`, so exe resolution,
+  the marker cleanup and taskbar stamping stay in one place. Don't duplicate
+  launch logic in the tray.
+- Running detection (`Get-RunningClaudeInstance`): Electron *main* process =
+  `...\app\Claude.exe` without `--type=`; no `--user-data-dir` means the stock
+  `%APPDATA%\Claude`. Match on the exe path, never just the image name: Claude
+  Code ships its own `claude.exe` under `%APPDATA%\Claude`.
+- WinForms handlers read their target from the item's `.Tag`. Don't use
+  `.GetNewClosure()`: it moves the handler out of script scope and hides the
+  script's functions.
+- Windows PowerShell 5.1 leaves `$PSScriptRoot` empty in a `param()` default
+  under `-File`; resolve script-relative paths in the body.
+
 ## Layout
 
 ```
@@ -89,8 +117,12 @@ scripts/
   Launch-Claude.ps1   # resolve exe + Start-Process with --user-data-dir; -ConfigDir sets CLAUDE_CONFIG_DIR; -ProfileName stamps the taskbar identity
   launch.vbs          # run the .ps1 hidden (no console window); finds the .ps1 next to itself; args: data dir, [config dir], [profile name]
   AppId.ps1           # dot-sourced helper: Set-/Get-ShortcutAppId + Set-WindowAppId (AppUserModelID via IPropertyStore)
-  Setup.ps1           # installer: copies scripts to %USERPROFILE%\ClaudeProfiles\bin, extracts a stable bin\claude.ico, makes profiles + desktop shortcuts; -ConfigDir hashtable maps a profile to its own memory store
-  Uninstall.ps1       # removes shortcuts (and optionally profile data)
+  ProfileStore.ps1    # dot-sourced helper: profiles.json read/write, name validation, derived paths, running-instance detection, tray shortcuts
+  ClaudeTray.ps1      # system-tray launcher (WinForms NotifyIcon): open/show/sign in/quit per profile, Add profile, settings
+  tray.vbs            # starts ClaudeTray.ps1 hidden
+  Setup.ps1           # installer: copies scripts to %USERPROFILE%\ClaudeProfiles\bin, extracts bin\claude.ico, merges profiles.json, installs + starts the tray; desktop shortcuts only with -DesktopShortcuts
+  Uninstall.ps1       # full: tray, shortcuts, router (data with -RemoveData); with -Profile: just those registry entries
+  Arm-ClaudeLogin.ps1, ClaudeOpenShim.ps1, Test-ClaudeRouting.ps1   # claude:// login router (docs/PROTOCOL-ROUTING.md)
   Build-Exe.ps1       # optional: wrap Launch-Claude.ps1 into an .exe via ps2exe
 ```
 
@@ -138,9 +170,20 @@ child process:
 # the directory is created if missing.
 ```
 
+To test Setup / the tray without touching the real install, use a throwaway
+`-InstallDir` with `-NoProtocolRouting -NoTray`, then start that copy's tray
+directly. A tray that dies at startup shows its error this way:
+
+```powershell
+.\scripts\Setup.ps1 -InstallDir "$env:TEMP\cp-test" -NoProtocolRouting -NoTray
+powershell -NoProfile -STA -File "$env:TEMP\cp-test\bin\ClaudeTray.ps1"
+```
+
+Only one tray runs per session (named mutex), so stop the installed one first.
+
 ## Git workflow
 
-Two long-lived branches, mirroring the `vodongha-personal` setup.
+Two long-lived branches.
 
 ```
 feature/* ──┐
@@ -161,12 +204,10 @@ hotfix/* ───────────────────────�
   it; `develop` picks them up via `sync-develop.yml` (merges `master → develop` after every push to
   `master`). There is no deploy — `master` is just the published, stable state.
 - `ci.yml` runs **PSScriptAnalyzer** (errors only) on pushes to `develop` and PRs to `master`.
-- Merge with **merge commits** (no squash/rebase). Personal repo — set the identity locally
-  (`git config --local user.email "vodongha@hotmail.com"`). AI-assisted commits are **authored by
-  `vodongha`** with **Claude as the committer**:
+- Merge with **merge commits** (no squash/rebase). AI-assisted commits are **authored by the
+  repo owner** (the configured git identity) with **Claude as the committer**:
   ```bash
-  GIT_COMMITTER_NAME="Claude Opus 4.8" GIT_COMMITTER_EMAIL="noreply@anthropic.com" \
-    git commit --author="vodongha <vodongha@hotmail.com>" -m "..."
+  GIT_COMMITTER_NAME="Claude" GIT_COMMITTER_EMAIL="noreply@anthropic.com" git commit -m "..."
   ```
 
 ## Out of scope

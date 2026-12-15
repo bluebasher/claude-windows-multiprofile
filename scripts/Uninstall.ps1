@@ -1,25 +1,32 @@
 <#
 .SYNOPSIS
-    Removes the desktop shortcuts and claude:// login router created by
-    Setup.ps1, returning the machine to stock protocol handling. Optionally
-    deletes the profile data (logins/history) too.
+    Removes the tray launcher, desktop shortcuts and claude:// login router
+    created by Setup.ps1, returning the machine to stock protocol handling.
+    Optionally deletes the profile data (logins/history) too.
 
 .DESCRIPTION
     Undoes Setup.ps1 symmetrically:
+      * without -Profile: stops the tray launcher and removes its Start-menu
+        and Startup shortcuts,
+      * with -Profile: removes just those profiles from profiles.json (the tray
+        stops listing them) and leaves the tray and routing in place,
       * removes the "Claude (<name>)" and "Claude (<name>) - Sign in" shortcuts,
       * removes the router registry entries (ProgId, RegisteredApplications
         entry, Capabilities), and either restores the classic claude:// key's
         previous value from the backup Setup saved, or deletes the key,
       * removes only the router files Setup installed into bin\
-        (ClaudeOpenShim.ps1, Arm-ClaudeLogin.ps1, target.txt, route.log,
-        profiles.json) -- never touches artifacts it did not create.
+        (ClaudeOpenShim.ps1, Arm-ClaudeLogin.ps1, target.txt, route.log) --
+        never touches artifacts it did not create,
+      * keeps profiles.json (so a later Setup.ps1 restores the same profiles)
+        unless -RemoveData, which also deletes it on a full uninstall.
 
     After cleanup, Windows falls back to the Claude MSIX package's own manifest
     registration for claude:// (stock behaviour returns automatically), and the
     Settings default-app choice self-clears once the ProgId is gone.
 
 .PARAMETER Profile
-    Profile names to remove. Default: read from profiles.json, else Work, Personal.
+    Profile names to remove. Default: every profile in profiles.json (a full
+    uninstall). Naming profiles removes only those and keeps the tray + routing.
 
 .PARAMETER InstallDir
     Where the launcher scripts (bin\) were installed. Default:
@@ -58,8 +65,11 @@ if (Test-Path $profilesJson) {
         Write-Warning "Could not parse $profilesJson; falling back to name-based defaults."
     }
 }
-if (-not $Profile) {
+$fullUninstall = -not $Profile
+if ($fullUninstall) {
     $Profile = if ($profileInfo.Count) { @($profileInfo.Keys) } else { @('Work', 'Personal') }
+} else {
+    $KeepRouting = $true   # removing a few profiles must not break the others' logins
 }
 
 # `powershell.exe -File Uninstall.ps1 -Profile A,B` passes "A,B" as ONE literal
@@ -107,6 +117,41 @@ foreach ($name in $Profile) {
     }
 }
 
+# --- profile registry -------------------------------------------------------
+$storeHelper = Join-Path $binDir 'ProfileStore.ps1'
+if (-not $fullUninstall -and (Test-Path $profilesJson) -and (Test-Path $storeHelper)) {
+    . $storeHelper
+    $store = Read-ProfileStore -Path $profilesJson
+    foreach ($name in $Profile) {
+        $key = @($store.profiles.Keys) | Where-Object { $_ -ieq $name } | Select-Object -First 1
+        if ($key) {
+            $store.profiles.Remove($key)
+            Write-Host "Removed '$key' from $profilesJson" -ForegroundColor Yellow
+        }
+    }
+    Save-ProfileStore -Store $store -Path $profilesJson
+} elseif ($fullUninstall -and $RemoveData -and (Test-Path $profilesJson)) {
+    Remove-Item $profilesJson -Force
+    Write-Host "Removed profile registry: $profilesJson" -ForegroundColor Yellow
+}
+
+# --- tray launcher -----------------------------------------------------------
+if ($fullUninstall) {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*ClaudeTray.ps1*' } |
+        ForEach-Object {
+            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+            Write-Host "Stopped the tray launcher (PID $($_.ProcessId))." -ForegroundColor Yellow
+        }
+    foreach ($folder in [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Startup')) {
+        $lnk = Join-Path $folder 'Claude Profiles.lnk'
+        if (Test-Path $lnk) {
+            Remove-Item $lnk -Force
+            Write-Host "Removed shortcut: $lnk" -ForegroundColor Yellow
+        }
+    }
+}
+
 # --- remove the claude:// router (registry + files) ------------------------
 if (-not $KeepRouting) {
     # ProgId + application registration.
@@ -132,7 +177,7 @@ if (-not $KeepRouting) {
     }
 
     # Router files Setup installed into bin\ (only these known names).
-    foreach ($f in 'ClaudeOpenShim.ps1', 'Arm-ClaudeLogin.ps1', 'target.txt', 'route.log', 'profiles.json') {
+    foreach ($f in 'ClaudeOpenShim.ps1', 'Arm-ClaudeLogin.ps1', 'target.txt', 'route.log') {
         $path = Join-Path $binDir $f
         if (Test-Path $path) {
             Remove-Item $path -Force -ErrorAction SilentlyContinue
