@@ -144,18 +144,28 @@ func (a *trayApp) showMenu() {
 		win.Message(a.hwnd, title, "Could not read profiles.json:\n\n"+err.Error(), win.MBIconError)
 		return
 	}
-	running := map[string]bool{}
+	states := map[string]claude.State{}
 	instances, _ := claude.Running(a.env.Paths)
-	count := 0
+	open, background := 0, 0
 	for _, p := range store.Profiles {
-		if len(claude.RunningFor(instances, p.DataDir)) > 0 {
-			running[strings.ToLower(p.Name)] = true
-			count++
+		st := claude.StateFor(instances, p.DataDir)
+		states[strings.ToLower(p.Name)] = st
+		switch st {
+		case claude.Open:
+			open++
+		case claude.Background:
+			background++
 		}
 	}
+	count := open + background
 	tip := title
-	if count > 0 {
-		tip = fmt.Sprintf("%s - %d running", title, count)
+	switch {
+	case open > 0 && background > 0:
+		tip = fmt.Sprintf("%s - %d open, %d in background", title, open, background)
+	case open > 0:
+		tip = fmt.Sprintf("%s - %d open", title, open)
+	case background > 0:
+		tip = fmt.Sprintf("%s - %d in background", title, background)
 	}
 	a.notify(nimModify, tip)
 
@@ -170,15 +180,15 @@ func (a *trayApp) showMenu() {
 		b.item(menu, "(no profiles yet: Add profile...)", mfGrayed, nil)
 	}
 	for _, p := range store.Profiles {
-		name, isRunning := p.Name, running[strings.ToLower(p.Name)]
+		name, st := p.Name, states[strings.ToLower(p.Name)]
 		label := name
 		if p.IsDefault {
 			label += "  (stock login)"
 		}
-		if isRunning {
-			label += "\trunning"
+		if st != claude.Stopped {
+			label += "\t" + st.String()
 		}
-		b.item(menu, label, flagIf(isRunning, mfChecked), func() { a.open(name) })
+		b.item(menu, label, flagIf(st == claude.Open, mfChecked), func() { a.open(name) })
 	}
 	b.separator(menu)
 
@@ -189,7 +199,7 @@ func (a *trayApp) showMenu() {
 		name, dir := p.Name, p.DataDir
 		b.item(signIn, name, 0, func() { a.signIn(name) })
 		b.item(folders, name, 0, func() { _ = win.Open(dir) })
-		if running[strings.ToLower(name)] {
+		if states[strings.ToLower(name)] != claude.Stopped {
 			b.item(quit, name+"...", 0, func() { a.quit(name) })
 		}
 	}

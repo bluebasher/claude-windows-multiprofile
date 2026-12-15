@@ -107,6 +107,19 @@ func isClaudeWindow(hwnd windows.HWND) bool {
 	return strings.HasPrefix(className(hwnd), "Chrome_WidgetWin_") && windowText(hwnd) == "Claude"
 }
 
+// HasVisibleWindow reports whether pid shows a Claude window. Closing Claude's
+// window only hides it (Claude keeps running behind its own notification-area
+// icon), so a live process alone doesn't mean the window is open. A minimized
+// window still counts as visible: it has a taskbar button.
+func HasVisibleWindow(pid uint32) bool {
+	for _, hwnd := range topLevelWindows(pid) {
+		if isClaudeWindow(hwnd) && windows.IsWindowVisible(hwnd) {
+			return true
+		}
+	}
+	return false
+}
+
 // StampWindows waits for pid's Claude windows to appear and stamps each one
 // with id. Electron creates (and sometimes recreates) its window
 // asynchronously, so this polls until timeout or until pid exits. Idempotent;

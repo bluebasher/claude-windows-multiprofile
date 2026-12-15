@@ -48,3 +48,27 @@ func TestCompareVersions(t *testing.T) {
 		t.Error("compareVersions wrong")
 	}
 }
+
+func TestStateFor(t *testing.T) {
+	instances := []Instance{
+		{PID: 1, DataDir: `C:\Users\u\AppData\Roaming\Claude-Dev`, Visible: false},
+		{PID: 2, DataDir: `C:\Users\u\AppData\Roaming\Claude`, Visible: true},
+		// A launch hands off to the running instance; while both live, a
+		// visible one wins.
+		{PID: 3, DataDir: `C:\Users\u\AppData\Roaming\Claude-Work`, Visible: false},
+		{PID: 4, DataDir: `c:\users\u\appdata\roaming\claude-work\`, Visible: true},
+	}
+	for dir, want := range map[string]State{
+		`C:\Users\u\AppData\Roaming\Claude-Dev`:  Background,
+		`C:\Users\u\AppData\Roaming\Claude`:      Open,
+		`C:\Users\u\AppData\Roaming\Claude-Work`: Open,
+		`C:\Users\u\AppData\Roaming\Claude-X`:    Stopped,
+	} {
+		if got := StateFor(instances, dir); got != want {
+			t.Errorf("StateFor(%s) = %v, want %v", dir, got, want)
+		}
+	}
+	if Background.String() != "in background" || Open.String() != "open" {
+		t.Error("State.String")
+	}
+}

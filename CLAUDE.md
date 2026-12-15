@@ -91,7 +91,10 @@ and `profiles.AppIDSuffix` must not change: existing pins are keyed on it.
 - Running detection (`claude.Running`): an Electron *main* process =
   `...\app\Claude.exe` without `--type=`; no `--user-data-dir` means the stock
   `%APPDATA%\Claude`. Match on the exe path, never only the image name: Claude
-  Code ships its own `claude.exe` under `%APPDATA%\Claude`.
+  Code ships its own `claude.exe` under `%APPDATA%\Claude`. Closing Claude's
+  window only hides it, so `Instance.Visible` (a visible `Chrome_WidgetWin_*`
+  "Claude" window) separates **open** from **in background**
+  (`claude.StateFor`).
 - The tray builds its menu fresh on every click (`TrackPopupMenu` with
   `TPM_RETURNCMD`), runs launches in goroutines (they wait for stamping), and
   re-adds its icon on the `TaskbarCreated` message (Explorer restart). One tray

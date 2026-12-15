@@ -111,8 +111,8 @@ safe: it refreshes the install and keeps every profile.
 ```
  Claude Profiles
  ──────────────────────────────────
- ✓ Main  (stock login)     running
- ✓ Dev                     running
+ ✓ Main  (stock login)     open
+   Dev                     in background
    dev-agent-001
  ──────────────────────────────────
  Sign in to          ▸  Main / Dev / dev-agent-001
@@ -127,11 +127,13 @@ safe: it refreshes the install and keeps every profile.
  Exit tray
 ```
 
-- **Left- or right-click** the icon to open the menu. Running profiles are
-  ticked, and the tooltip shows how many are open.
-- **Click a profile** to open it. If it's already running, its window comes to the
-  front (Chromium's single-instance lock hands the second launch to the running
-  window).
+- **Left- or right-click** the icon to open the menu. A profile with a window
+  showing is ticked and marked **open**. **in background** means you closed its
+  window but Claude is still running (closing the window only hides it behind
+  Claude's own notification-area icon). The tooltip counts both.
+- **Click a profile** to open it. If it's already running, open or in the
+  background, its window comes to the front (Chromium's single-instance lock
+  hands the second launch to the running instance).
 - **Sign in to ▸** arms the `claude://` login router for that profile and opens
   it, so a browser/SSO sign-in lands in the right window.
 - **Quit ▸** ends one profile's Claude processes (after asking). Claude has no
@@ -157,7 +159,7 @@ same program. Use the first in a terminal. Shortcuts, taskbar pins and
 
 | Command | What it does |
 |---|---|
-| `list` | profiles, their folders, which are running |
+| `list` | profiles, their folders, which are open or in the background |
 | `launch <name>` | open a profile or bring it forward |
 | `sign-in <name>` | arm the login router for `<name>` and open it |
 | `quit <name>` | end one profile's processes |

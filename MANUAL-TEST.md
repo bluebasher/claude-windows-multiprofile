@@ -39,8 +39,10 @@ and run that copy's exes. Only one tray runs per session, so exit the real one f
 
 ## 2. Tray
 
-- [ ] Left- and right-click both open the menu; running profiles are ticked
-      with "running"; the tooltip counts them.
+- [ ] Left- and right-click both open the menu; profiles with a window are
+      ticked and marked "open"; the tooltip counts them.
+- [ ] Close a profile's window (X): the menu now shows it "in background",
+      unticked, still under **Quit**. Clicking it brings the window back.
 - [ ] Clicking a stopped profile opens it; clicking a running one brings its
       window forward (no second window).
 - [ ] Each profile's window has its own taskbar button labelled

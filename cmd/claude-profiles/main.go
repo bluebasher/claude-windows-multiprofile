@@ -41,7 +41,7 @@ Usage: claude-profiles <command> [options]
 
 Everyday
   tray                     show the tray launcher (default for claude-profilesw.exe)
-  list                     profiles and which are running
+  list                     profiles and which are open or in the background
   launch <name>            open a profile, or bring its window forward
   sign-in <name>           route the next browser sign-in to <name> and open it
   quit <name>              end one profile's Claude processes
@@ -235,17 +235,18 @@ func list(env core.Env, out io.Writer) error {
 	instances, _ := claude.Running(env.Paths)
 	fmt.Fprintf(out, "Profiles in %s (taskbar: %s)\n\n", env.StorePath(), store.Taskbar)
 	for _, p := range store.Profiles {
-		state := "        "
-		if len(claude.RunningFor(instances, p.DataDir)) > 0 {
-			state = "running "
+		state := ""
+		if st := claude.StateFor(instances, p.DataDir); st != claude.Stopped {
+			state = st.String()
 		}
+		state = fmt.Sprintf("%-14s", state)
 		note := ""
 		if p.IsDefault {
 			note = "  (stock login)"
 		}
 		fmt.Fprintf(out, "  %s %-20s %s%s\n", state, p.Name, p.DataDir, note)
 		if p.ConfigDir != "" {
-			fmt.Fprintf(out, "  %s %-20s memory: %s\n", "        ", "", p.ConfigDir)
+			fmt.Fprintf(out, "  %s %-20s memory: %s\n", strings.Repeat(" ", 14), "", p.ConfigDir)
 		}
 	}
 	if len(store.Profiles) == 0 {
@@ -438,7 +439,11 @@ func doctor(env core.Env, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "  none")
 	}
 	for _, in := range instances {
-		fmt.Fprintf(out, "  PID %-7d %s\n", in.PID, in.DataDir)
+		st := claude.Open
+		if !in.Visible {
+			st = claude.Background
+		}
+		fmt.Fprintf(out, "  PID %-7d %-14s %s\n", in.PID, st, in.DataDir)
 	}
 	return nil
 }

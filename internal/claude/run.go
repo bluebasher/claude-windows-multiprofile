@@ -16,6 +16,42 @@ import (
 type Instance struct {
 	PID     uint32
 	DataDir string // the --user-data-dir, or the stock folder when none was given
+	Visible bool   // shows a window; false = running in the background (window closed)
+}
+
+// State is how far a profile is running.
+type State int
+
+const (
+	Stopped    State = iota // no Claude process for the profile
+	Background              // Claude runs, but its window is closed (hidden)
+	Open                    // a Claude window is showing
+)
+
+func (s State) String() string {
+	switch s {
+	case Open:
+		return "open"
+	case Background:
+		return "in background"
+	}
+	return "stopped"
+}
+
+// StateFor tells whether the profile using dataDir is open, running in the
+// background, or stopped.
+func StateFor(instances []Instance, dataDir string) State {
+	st := Stopped
+	for _, in := range instances {
+		if !profiles.SamePath(in.DataDir, dataDir) {
+			continue
+		}
+		if in.Visible {
+			return Open
+		}
+		st = Background
+	}
+	return st
 }
 
 // Running lists the running Claude Desktop instances.
@@ -46,7 +82,7 @@ func Running(paths profiles.Paths) ([]Instance, error) {
 		if !ok || dir == "" {
 			dir = paths.StockDataDir()
 		}
-		out = append(out, Instance{PID: p.PID, DataDir: filepath.Clean(dir)})
+		out = append(out, Instance{PID: p.PID, DataDir: filepath.Clean(dir), Visible: win.HasVisibleWindow(p.PID)})
 	}
 	return out, nil
 }
