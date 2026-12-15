@@ -38,6 +38,16 @@ its own login.
    `Icon.Save()`: saving an icon built from an `HICON` drops the colour plane and
    writes only the 1-bit mask, producing a grey icon.
 
+5. **Claude 3.x data move vs. custom profiles.** Claude 3.x moves the stock
+   data to `%LOCALAPPDATA%\Claude-Data\<family>` and records it as a
+   `.user-data-left.<family>` marker in the folder's MSIX package copy
+   (`%LOCALAPPDATA%\Packages\<family>\LocalCache\Roaming\<leaf>`). A custom
+   `--user-data-dir` is honoured (`[user-data-move] stay_chosen_folder` in the
+   profile's `main.log`) **only while no such marker exists** for it; 2.x builds
+   wrote one into custom profiles too, after which every profile opened the stock
+   account. `Launch-Claude.ps1` renames a stale marker to `*.bak` before launch
+   -- keep that. Folders outside `%APPDATA%` have no package copy and are immune.
+
 ## Optional second isolation layer (`CLAUDE_CONFIG_DIR`)
 
 `--user-data-dir` isolates the **Claude Desktop login** only. The embedded
@@ -54,12 +64,31 @@ profile can point `CLAUDE_CONFIG_DIR` at a dedicated directory:
 This is **additive and optional** — omitting it keeps the shared `~/.claude`
 store, which is the default. Don't make it mandatory or hard-code a path.
 
+## Taskbar identity (`AppId.ps1`)
+
+The taskbar groups windows by **AppUserModelID**, not by process or command
+line. All profiles are the same packaged `Claude.exe`, so without intervention
+they collapse into one taskbar button, and a pinned shortcut never lights up
+(its target is `wscript.exe`). Each profile therefore gets `Claude.Profile.<Name>`
+written into **both** the `.lnk` (`Setup.ps1` -> `Set-ShortcutAppId`) and the
+live window (`Launch-Claude.ps1` -> `Set-WindowAppId`). **The two ids must stay
+identical** -- if they diverge, a pinned icon and its running window split into
+two buttons.
+
+Notes for changes here:
+- Stamping is **best-effort**: a failure must never break the launch.
+- The window stamp is applied by polling, because Electron creates its window
+  asynchronously; keep it idempotent.
+- Windows blocks *scripted* taskbar pinning by design. Do not try to fake it by
+  writing the `Taskband` registry blob -- print instructions instead.
+
 ## Layout
 
 ```
 scripts/
-  Launch-Claude.ps1   # resolve exe + Start-Process with --user-data-dir; optional -ConfigDir sets CLAUDE_CONFIG_DIR
-  launch.vbs          # run the .ps1 hidden (no console window); finds the .ps1 next to itself; optional 2nd arg = config dir
+  Launch-Claude.ps1   # resolve exe + Start-Process with --user-data-dir; -ConfigDir sets CLAUDE_CONFIG_DIR; -ProfileName stamps the taskbar identity
+  launch.vbs          # run the .ps1 hidden (no console window); finds the .ps1 next to itself; args: data dir, [config dir], [profile name]
+  AppId.ps1           # dot-sourced helper: Set-/Get-ShortcutAppId + Set-WindowAppId (AppUserModelID via IPropertyStore)
   Setup.ps1           # installer: copies scripts to %USERPROFILE%\ClaudeProfiles\bin, extracts a stable bin\claude.ico, makes profiles + desktop shortcuts; -ConfigDir hashtable maps a profile to its own memory store
   Uninstall.ps1       # removes shortcuts (and optionally profile data)
   Build-Exe.ps1       # optional: wrap Launch-Claude.ps1 into an .exe via ps2exe
@@ -75,6 +104,13 @@ scripts/
 - Resolve user paths via `$env:USERPROFILE`, `$env:APPDATA`, and
   `[Environment]::GetFolderPath('Desktop')` — never hard-code `C:\Users\<name>`.
 - Use comment-based help (`.SYNOPSIS` / `.PARAMETER`) on every script.
+- **Never name a local the same as a typed parameter.** PowerShell variable
+  names are case-insensitive, so `$dataDir = '<path>'` assigns to a
+  `[hashtable]$DataDir` parameter and throws a conversion error. Prefix locals
+  instead (`$profileData`, `$profileConfig`).
+- **`-File` does not parse arguments.** `powershell.exe -File Setup.ps1 -Profile
+  A,B` passes the literal string `"A,B"` as one element. `Setup.ps1` splits
+  embedded commas back apart; keep that normalisation if you touch the params.
 
 ## Testing changes
 

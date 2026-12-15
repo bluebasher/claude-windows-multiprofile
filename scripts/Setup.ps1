@@ -28,16 +28,16 @@
     profile to bind it to the stock login.
 
 .PARAMETER Profile
-    One or more profile names. Default: Work, Personal.
+    One or more profile names. Default: Main, Dev.
 
 .PARAMETER DefaultProfile
     Which declared profile (if any) binds to the STOCK paths (%APPDATA%\Claude +
     default ~\.claude). Use 'None' (default) for no such binding -- every profile
-    gets its own isolated dirs. Example: -DefaultProfile Personal makes Personal
+    gets its own isolated dirs. Example: -DefaultProfile Dev makes Dev
     reuse the already-signed-in account and isolates the rest.
 
 .PARAMETER ReuseDefaultForWork
-    DEPRECATED compatibility alias for -DefaultProfile Work. Ignored if
+    DEPRECATED compatibility alias for -DefaultProfile Main. Ignored if
     -DefaultProfile is given explicitly.
 
 .PARAMETER InstallDir
@@ -66,19 +66,19 @@
 
 .EXAMPLE
     .\Setup.ps1
-    # Creates "Claude (Work)" and "Claude (Personal)"; no stock binding.
+    # Creates "Claude (Main)" and "Claude (Dev)"; no stock binding.
 
 .EXAMPLE
-    .\Setup.ps1 -Profile Personal,Work -DefaultProfile Personal
-    # Personal reuses the stock login; Work is isolated (data + config).
+    .\Setup.ps1 -Profile Dev,Main -DefaultProfile Dev
+    # Dev reuses the stock login; Main is isolated (data + config).
 
 .EXAMPLE
-    .\Setup.ps1 -Profile Personal,Client -DefaultProfile Personal `
+    .\Setup.ps1 -Profile Dev,Client -DefaultProfile Dev `
         -ConfigDir @{ Client = "$env:USERPROFILE\.claude-client" }
 #>
 [CmdletBinding()]
 param(
-    [string[]]$Profile = @('Work', 'Personal'),
+    [string[]]$Profile = @('Main', 'Dev'),
     [string]$DefaultProfile = 'None',
     [switch]$ReuseDefaultForWork,
     [string]$InstallDir = (Join-Path $env:USERPROFILE 'ClaudeProfiles'),
@@ -91,11 +91,23 @@ param(
 $ErrorActionPreference = 'Stop'
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 
+# --- normalise -Profile ----------------------------------------------------
+# `powershell.exe -ExecutionPolicy Bypass -File Setup.ps1 -Profile Main,Dev`
+# does NOT parse its arguments: with -File every token is a literal string, so
+# "Main,Dev" arrives as ONE array element and -DefaultProfile Main then looks
+# like it is "not in -Profile". Split embedded commas back apart (and trim) so
+# both the -File and the in-session calling styles behave identically.
+$Profile = @($Profile |
+    ForEach-Object { $_ -split ',' } |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ })
+if (-not $Profile) { throw "-Profile resolved to no profile names." }
+
 # --- resolve the effective "default" (stock-paths) profile -----------------
-# -DefaultProfile wins; -ReuseDefaultForWork is a deprecated alias for 'Work'.
+# -DefaultProfile wins; -ReuseDefaultForWork is a deprecated alias for 'Main'.
 if (-not $PSBoundParameters.ContainsKey('DefaultProfile') -and $ReuseDefaultForWork) {
-    $DefaultProfile = 'Work'
-    Write-Warning "-ReuseDefaultForWork is deprecated; treating it as -DefaultProfile Work."
+    $DefaultProfile = 'Main'
+    Write-Warning "-ReuseDefaultForWork is deprecated; treating it as -DefaultProfile Main."
 } elseif ($PSBoundParameters.ContainsKey('DefaultProfile') -and $ReuseDefaultForWork) {
     Write-Warning "-ReuseDefaultForWork ignored because -DefaultProfile was given explicitly."
 }
@@ -190,7 +202,7 @@ Write-Host "Found Claude $($pkg.Version) at $($pkg.InstallLocation)" -Foreground
 # --- Copy launcher + router scripts to a stable location -------------------
 $binDir = Join-Path $InstallDir 'bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-foreach ($f in 'Launch-Claude.ps1', 'launch.vbs', 'ClaudeOpenShim.ps1', 'Arm-ClaudeLogin.ps1') {
+foreach ($f in 'Launch-Claude.ps1', 'launch.vbs', 'AppId.ps1', 'ClaudeOpenShim.ps1', 'Arm-ClaudeLogin.ps1') {
     Copy-Item (Join-Path $scriptRoot $f) $binDir -Force
 }
 $vbs         = Join-Path $binDir 'launch.vbs'
@@ -211,18 +223,27 @@ if (Export-AppIcon -ExePath $iconExe -IcoPath $icoPath) {
     Write-Warning "Could not extract a standalone icon; falling back to the app exe (icon may break after updates)."
 }
 
+# --- Per-profile taskbar identity helper -----------------------------------
+# Provides Set-ShortcutAppId / Set-WindowAppId. Without it the shortcuts still
+# work, they just all share one taskbar button.
+. (Join-Path $binDir 'AppId.ps1')
+
 # --- Create a profile + desktop shortcut for each name --------------------
 $desktop = [Environment]::GetFolderPath('Desktop')
 $wsh = New-Object -ComObject WScript.Shell
 $profileMap = [ordered]@{}
 
+# NOTE: the per-profile locals below are deliberately NOT called $dataDir /
+# $configDir. PowerShell variable names are case-INSENSITIVE, so those would be
+# the very same variables as the [hashtable]$DataDir / $ConfigDir parameters and
+# assigning a path string to them throws "Cannot convert ... to Hashtable".
 foreach ($name in $Profile) {
     $isDefault = ($DefaultProfile -ne 'None' -and $name -ieq $DefaultProfile)
 
     if ($isDefault) {
-        $dataDir   = Join-Path $env:APPDATA 'Claude'
-        $configDir = ''   # stock ~\.claude; do NOT set CLAUDE_CONFIG_DIR
-        Write-Host "  [$name] reuses the stock login at $dataDir"
+        $profileData   = Join-Path $env:APPDATA 'Claude'
+        $profileConfig = ''   # stock ~\.claude; do NOT set CLAUDE_CONFIG_DIR
+        Write-Host "  [$name] reuses the stock login at $profileData"
     } else {
         # IMPORTANT: isolated profiles must live directly under %APPDATA% (NOT an
         # arbitrary folder such as -InstallDir). Claude Desktop's "Cowork" feature
@@ -232,41 +253,49 @@ foreach ($name in $Profile) {
         # provisions the VM under the data dir but the VM service looks under
         # %APPDATA% and dies with "VHDX file not found". Deriving
         # %APPDATA%\Claude-<name> satisfies this by construction.
-        $dataDir   = Join-Path $env:APPDATA "Claude-$name"
-        $configDir = Join-Path $env:USERPROFILE (".claude-" + $name.ToLower())
-        Write-Host "  [$name] isolated profile at $dataDir"
+        $profileData   = Join-Path $env:APPDATA "Claude-$name"
+        $profileConfig = Join-Path $env:USERPROFILE (".claude-" + $name.ToLower())
+        Write-Host "  [$name] isolated profile at $profileData"
     }
 
     # Per-profile overrides.
-    if ($DataDir.ContainsKey($name))   { $dataDir   = $DataDir[$name] }
-    if ($ConfigDir.ContainsKey($name)) { $configDir = $ConfigDir[$name] }
+    if ($DataDir.ContainsKey($name))   { $profileData   = $DataDir[$name] }
+    if ($ConfigDir.ContainsKey($name)) { $profileConfig = $ConfigDir[$name] }
 
-    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-    if ($configDir) {
-        New-Item -ItemType Directory -Force -Path $configDir | Out-Null
-        Write-Host "      memory/config dir: $configDir"
+    New-Item -ItemType Directory -Force -Path $profileData | Out-Null
+    if ($profileConfig) {
+        New-Item -ItemType Directory -Force -Path $profileConfig | Out-Null
+        Write-Host "      memory/config dir: $profileConfig"
     }
 
     $profileMap[$name] = [ordered]@{
-        dataDir   = $dataDir
-        configDir = $configDir
+        dataDir   = $profileData
+        configDir = $profileConfig
         isDefault = [bool]$isDefault
     }
 
-    # Main launch shortcut.
+    # Main launch shortcut. The 3rd wscript argument is the profile name, which
+    # is what gives this instance its own taskbar button (see AppId.ps1); the
+    # 2nd is passed empty for the stock-paths profile, which has no config dir.
     $lnkPath = Join-Path $desktop "Claude ($name).lnk"
     $sc = $wsh.CreateShortcut($lnkPath)
     $sc.TargetPath = Join-Path $env:WINDIR 'System32\wscript.exe'
-    if ($configDir) {
-        $sc.Arguments = '"{0}" "{1}" "{2}"' -f $vbs, $dataDir, $configDir
-    } else {
-        $sc.Arguments = '"{0}" "{1}"' -f $vbs, $dataDir
-    }
+    $sc.Arguments = '"{0}" "{1}" "{2}" "{3}"' -f $vbs, $profileData, $profileConfig, $name
     $sc.IconLocation = $iconLocation
     $sc.Description = "Claude Desktop - $name profile"
     $sc.WorkingDirectory = $binDir
     $sc.Save()
-    Write-Host "  -> created shortcut: $lnkPath" -ForegroundColor Cyan
+
+    # Stamp the SAME AppUserModelID the launched window will get, so pinning
+    # this shortcut and running the profile produce ONE taskbar button, not two.
+    $appId = 'Claude.Profile.' + ($name -replace '[^A-Za-z0-9]', '')
+    try {
+        Set-ShortcutAppId -Path $lnkPath -AppId $appId
+        Write-Host "  -> created shortcut: $lnkPath  [taskbar id: $appId]" -ForegroundColor Cyan
+    } catch {
+        Write-Warning "  Shortcut created, but its taskbar identity could not be set: $_"
+        Write-Host "  -> created shortcut: $lnkPath" -ForegroundColor Cyan
+    }
 
     # Optional "Sign in" shortcut: arm the router for this profile, then launch.
     if ($LoginShortcuts -and -not $NoProtocolRouting) {
@@ -356,5 +385,22 @@ if ($NoProtocolRouting) {
 }
 
 Write-Host ""
+Write-Host "============================================================" -ForegroundColor Yellow
+Write-Host " Pinning to the taskbar" -ForegroundColor Yellow
+Write-Host "============================================================" -ForegroundColor Yellow
+Write-Host " Windows deliberately blocks scripted taskbar pinning, so this"
+Write-Host " last bit is a right-click. Each shortcut now carries its own"
+Write-Host " AppUserModelID, so a pinned icon and that profile's running"
+Write-Host " window share ONE button instead of splitting in two:"
+Write-Host ""
+Write-Host "   Right-click 'Claude (<name>)' on the Desktop > Pin to taskbar"
+Write-Host "   (Windows 11: 'Show more options' first, if needed)"
+Write-Host ""
+Write-Host " Or, with a profile already running: right-click its taskbar"
+Write-Host " button > Pin to taskbar. That works too -- each window is"
+Write-Host " stamped with a relaunch command for its own profile."
+Write-Host "============================================================" -ForegroundColor Yellow
+Write-Host ""
 Write-Host "Done. Open each shortcut and sign in to the matching account." -ForegroundColor Green
 Write-Host "Tip: clicking a shortcut again just focuses that profile's window (single instance per profile)."
+Write-Host "Tip: each profile gets its OWN taskbar button, labelled 'Claude (<name>)'."

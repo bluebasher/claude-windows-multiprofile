@@ -115,8 +115,12 @@ account — and it's the same store the `claude-personal` CLI uses (if you set o
 up). Manual equivalent for any launcher:
 
 ```text
-wscript.exe launch.vbs "<profile-data-dir>" "<claude-config-dir>"
+wscript.exe launch.vbs "<profile-data-dir>" "<claude-config-dir>" "<profile-name>"
 ```
+
+(The 3rd argument is optional and only controls the taskbar button — see
+[Taskbar: one button per profile](#taskbar-one-button-per-profile). Pass `""`
+for the 2nd if you want a profile name but the shared `~/.claude` store.)
 
 ---
 
@@ -178,6 +182,7 @@ chain, the Squirrel-leftover login-loop trap, the arm/disarm model and
 └── bin\
     ├── Launch-Claude.ps1     # resolves the MSIX exe, launches with --user-data-dir
     ├── launch.vbs            # runs the .ps1 hidden (no console flash)
+    ├── AppId.ps1             # per-profile taskbar identity (AppUserModelID)
     ├── ClaudeOpenShim.ps1    # claude:// login router (reads target.txt)
     ├── Arm-ClaudeLogin.ps1   # arms the router for the next login
     ├── profiles.json         # profile → data/config dir map (shared by the scripts)
@@ -204,6 +209,49 @@ repo afterwards and everything keeps working. Profile *data* lives under
 
 ---
 
+## Taskbar: one button per profile
+
+Pinning is the one step Windows won't let a script do — it deliberately blocks
+programmatic taskbar pinning. So:
+
+> **Right-click `Claude (<name>)` on the Desktop → Pin to taskbar.**
+> (Windows 11 may hide it behind *Show more options*.) Or right-click a running
+> profile's taskbar button → *Pin to taskbar*.
+
+What `Setup.ps1` **does** automate is the harder half: making the two profiles
+*distinct apps* as far as the taskbar is concerned.
+
+The taskbar groups windows by **AppUserModelID (AUMID)**, not by process or
+command line. Every profile runs the same packaged `Claude.exe`, so out of the
+box they'd all inherit the one package AUMID and collapse into a single button —
+and a pinned shortcut would never light up at all, because its target is
+`wscript.exe`, which is a different app again.
+
+`Setup.ps1` therefore gives each profile its own id (`Claude.Profile.<Name>`)
+and writes it in **both** places:
+
+| Where | Written by | Effect |
+|---|---|---|
+| The `.lnk` file | `Setup.ps1` → `Set-ShortcutAppId` | the pinned icon is its own app |
+| The live window | `Launch-Claude.ps1` → `Set-WindowAppId` | its button merges into that pinned icon |
+
+The window stamp also carries a *relaunch command*, display name and icon, so
+pinning straight from a running window works and reopens the right profile.
+This is the same mechanism Chrome and Edge use for their profile shortcuts — it
+is all per-user, and needs no admin rights.
+
+Verify it took:
+
+```powershell
+. .\scripts\AppId.ps1
+Get-ShortcutAppId -Path "$([Environment]::GetFolderPath('Desktop'))\Claude (Dev).lnk"
+# -> Claude.Profile.Dev
+```
+
+Pass `-NoTaskbarIdentity` to `Launch-Claude.ps1` to skip the stamping.
+
+---
+
 ## Usage notes
 
 - **Re-clicking a shortcut** focuses that profile's existing window instead of
@@ -216,6 +264,8 @@ repo afterwards and everything keeps working. Profile *data* lives under
   shortcut straight at the versioned `WindowsApps\Claude_<version>\...\Claude.exe`
   would go blank after the next update deletes that folder — which is why the
   icon is copied out to a fixed location instead.
+- **One taskbar button per profile**, labelled `Claude (<name>)` — see
+  [Taskbar: one button per profile](#taskbar-one-button-per-profile).
 - **Switching the "main" app:** the regular Start-menu Claude icon still uses
   `%APPDATA%\Claude`, i.e. the same login as the profile you named with
   `-DefaultProfile`.

@@ -62,6 +62,13 @@ if (-not $Profile) {
     $Profile = if ($profileInfo.Count) { @($profileInfo.Keys) } else { @('Work', 'Personal') }
 }
 
+# `powershell.exe -File Uninstall.ps1 -Profile A,B` passes "A,B" as ONE literal
+# string (with -File no argument parsing happens), so split it back apart.
+$Profile = @($Profile |
+    ForEach-Object { $_ -split ',' } |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ })
+
 foreach ($name in $Profile) {
     foreach ($suffix in '', ' - Sign in') {
         $lnk = Join-Path $desktop "Claude ($name)$suffix.lnk"
