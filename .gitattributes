@@ -1,0 +1,4 @@
+# gofmt requires LF; Windows checkouts would otherwise get CRLF.
+*.go text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
