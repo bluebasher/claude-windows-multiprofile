@@ -183,28 +183,12 @@ Only one tray runs per session (named mutex), so stop the installed one first.
 
 ## Git workflow
 
-Two long-lived branches.
+One branch: **`main`**. Commit straight to it; there is no `develop`, no
+release branch and no deploy. Use a short-lived topic branch + PR only when a
+change wants review first.
 
-```
-feature/* ──┐
-bug/*    ──→  develop  →  PR → develop (merged)  →  PR → master
-hotfix/* ──────────────────────────────────────→  PR → master
-                                                        ↓
-                                          develop ← auto-synced by sync-develop.yml
-```
-
-| Branch type | Base branch | PR target | When to use |
-|---|---|---|---|
-| `feature/short-description` | `develop` | `develop` | New feature |
-| `bug/short-description` | `develop` | `develop` | Non-urgent fix |
-| `hotfix/short-description` | `master` | `master` | Urgent fix |
-
-- **`master` is the stable branch — never commit directly.** Feature/bug work goes through
-  `develop`; merge `develop → master` to release. Hotfixes branch from `master` and PR straight to
-  it; `develop` picks them up via `sync-develop.yml` (merges `master → develop` after every push to
-  `master`). There is no deploy — `master` is just the published, stable state.
-- `ci.yml` runs **PSScriptAnalyzer** (errors only) on pushes to `develop` and PRs to `master`.
-- Merge with **merge commits** (no squash/rebase). AI-assisted commits are **authored by the
+- `ci.yml` runs **PSScriptAnalyzer** (errors only) on pushes and PRs to `main`.
+- AI-assisted commits are **authored by the
   repo owner** (the configured git identity) with **Claude as the committer**:
   ```bash
   GIT_COMMITTER_NAME="Claude" GIT_COMMITTER_EMAIL="noreply@anthropic.com" git commit -m "..."

@@ -375,11 +375,8 @@ Chromium command-line flag. Use in line with Anthropic's terms.
 
 ## Contributing
 
-`develop` is the integration branch and `master` the stable one. Branch
-`feature/*` or `bug/*` off `develop` and open a PR into `develop`. Branch
-`hotfix/*` off `master` for urgent fixes. Merging `develop → master` releases,
-and `sync-develop.yml` merges `master` back into `develop`. CI runs
-PSScriptAnalyzer. See [CLAUDE.md](CLAUDE.md#git-workflow).
+Everything lives on the `main` branch. CI runs PSScriptAnalyzer on pushes and
+pull requests. See [CLAUDE.md](CLAUDE.md) for conventions.
 
 ## License
 
