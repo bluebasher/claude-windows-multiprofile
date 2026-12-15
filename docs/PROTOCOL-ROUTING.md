@@ -34,7 +34,7 @@ priority order (highest wins):
 
 | # | Layer | Where | Notes |
 |---|-------|-------|-------|
-| 1 | **UserChoice** | `HKCU\…\Explorer\UrlAssociations\claude\UserChoice` | Wins over everything when present. Hash-protected: can only be set legitimately by the user picking a default app in Settings. |
+| 1 | **UserChoice** | `HKCU\…\Explorer\UrlAssociations\claude\UserChoice`, or on recent Windows 11 builds `HKCU\…\Shell\Associations\UrlAssociations\claude\UserChoiceLatest\ProgId` | Wins over everything when present. Hash-protected: can only be set legitimately by the user picking a default app in Settings. `claude-profiles doctor` reads both locations. |
 | 2 | **MSIX package manifest** | the installed Claude package's `AppxManifest.xml` | When no UserChoice exists, activation goes here and **completely bypasses** the classic registry key below. Delivery goes to the running package process if one exists. |
 | 3 | **Classic key** | `HKCU\Software\Classes\claude\shell\open\command` | Only consulted when neither of the above applies. Frequently a **leftover** from an older Squirrel-style install (see §2). |
 

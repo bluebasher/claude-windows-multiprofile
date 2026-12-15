@@ -35,7 +35,6 @@ const (
 	capabilitiesKey = `Software\ClaudeShim\Capabilities`
 	appKey          = `Software\ClaudeShim`
 	registeredApps  = `Software\RegisteredApplications`
-	userChoiceKey   = `Software\Microsoft\Windows\CurrentVersion\Explorer\UrlAssociations\claude\UserChoice`
 
 	// DefaultTarget routes to the stock profile (no --user-data-dir).
 	DefaultTarget = "default"
@@ -195,8 +194,27 @@ func ReadStatus() Status {
 		ClassicBackup:  getString(classicCmdKey, "backup"),
 		ProgIDCommand:  getString(progIDKey+`\shell\open\command`, ""),
 		Registered:     getString(registeredApps, "ClaudeShim") != "",
-		UserChoice:     getString(userChoiceKey, "ProgId"),
+		UserChoice:     userChoice(),
 	}
+}
+
+// userChoiceKeys are where Settings records the user's pick for claude://,
+// newest first. Recent Windows 11 builds write UserChoiceLatest\ProgId under
+// Shell\Associations and leave the classic Explorer UserChoice key unset.
+var userChoiceKeys = []string{
+	`Software\Microsoft\Windows\Shell\Associations\UrlAssociations\claude\UserChoiceLatest\ProgId`,
+	`Software\Microsoft\Windows\Shell\Associations\UrlAssociations\claude\UserChoice`,
+	`Software\Microsoft\Windows\CurrentVersion\Explorer\UrlAssociations\claude\UserChoice`,
+}
+
+// userChoice returns the ProgId the user picked in Settings, or "".
+func userChoice() string {
+	for _, key := range userChoiceKeys {
+		if v := getString(key, "ProgId"); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // ErrNoURL is returned when the handler is started without a link.
