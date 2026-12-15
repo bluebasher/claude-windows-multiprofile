@@ -4,192 +4,159 @@ Guidance for Claude Code (or any AI assistant) working in this repository.
 
 ## What this project is
 
-A small Windows tool to run **multiple isolated instances of the Claude Desktop
-app**, one per account. It does **not** modify or repackage the Claude app — it
-only launches the officially installed MSIX app with Chromium's
-`--user-data-dir` flag so each instance gets its own single-instance lock and
-its own login. Profiles are opened from one system-tray launcher
-(`ClaudeTray.ps1`) driven by a profile registry (`bin\profiles.json`).
+A small Windows tool (Go, one program built as two exes) to run **multiple
+isolated instances of the Claude Desktop app**, one per account. It does **not**
+modify or repackage the Claude app. It only launches the officially installed
+MSIX app with Chromium's `--user-data-dir` flag, so each instance gets its own
+single-instance lock and its own login. Profiles are opened from one tray icon
+and listed in a registry, `bin\profiles.json`.
 
 Remotes: `origin` = github.com/bluebasher/claude-windows-multiprofile (this
-fork), `upstream` = github.com/fredless/claude-windows-multiprofile.
+fork), `upstream` = github.com/fredless/claude-windows-multiprofile (still the
+PowerShell version).
 
 ## Core mechanism (do not break this)
 
-1. **Resolve the exe dynamically.** The app is an MSIX package at
+1. **Resolve the exe dynamically** (`internal/claude/app.go`). The app lives at
    `C:\Program Files\WindowsApps\Claude_<version>_x64__<hash>\app\Claude.exe`.
-   The version segment changes on every update, and that folder is
-   permission-restricted for directory listing. Always resolve the path via
-   `Get-AppxPackage -Name '*Claude*'` and read `.InstallLocation`. Only fall
-   back to a `WindowsApps\Claude_*__*\app\Claude.exe` glob if the Appx query
-   fails. **Never hard-code the versioned path** — it will break on the next
-   update.
+   The version changes on every update and WindowsApps can't be listed without
+   admin. Look it up on **every** launch in the per-user package repository
+   (`HKCU\Software\Classes\Local Settings\...\AppModel\Repository\Packages`,
+   `PackageRootFolder`); glob WindowsApps only as a fallback. **Never hard-code
+   or cache the versioned path.**
 
-2. **Isolation = a distinct `--user-data-dir`.** This is the entire trick. Two
-   shortcuts must point at two different data directories. Don't "optimize" by
-   sharing a directory — that re-merges the accounts and defeats the tool.
+2. **Isolation = a distinct `--user-data-dir`.** Two profiles must never share
+   a data folder. That re-merges the accounts.
 
-3. **Launch directly via the exe**, not via MSIX shell activation. MSIX
-   activation (`shell:AppsFolder\...!Claude`) does not reliably forward the
-   `--user-data-dir` argument; launching the exe path does.
+3. **Launch the exe directly** (`os/exec`), not via MSIX shell activation
+   (`shell:AppsFolder\...!Claude`), which doesn't reliably forward
+   `--user-data-dir`. Pass arguments separately so `os/exec` quotes paths with
+   spaces; a split path makes Chromium create a profile at the truncated path.
 
-4. **Icons must point at a stable path, never the versioned exe.** `Setup.ps1`
-   extracts the Claude icon once into `bin\claude.ico` and sets every shortcut's
-   `IconLocation` to that file. Setting `IconLocation` to the versioned
-   `WindowsApps\Claude_<version>\...\Claude.exe` makes icons go blank after the
-   next update deletes that folder. Extract via `PrivateExtractIcons` → render to
-   a `Bitmap` → write a 32-bit **PNG-based `.ico`** by hand. Do **not** use
-   `Icon.Save()`: saving an icon built from an `HICON` drops the colour plane and
-   writes only the 1-bit mask, producing a grey icon.
+4. **Icons point at a stable path, never the versioned exe.** `setup` extracts
+   the Claude icon once into `bin\claude.ico` (`win.ExtractIconToICO`: HICON →
+   colour bitmap via `GetDIBits` → one 32-bit PNG inside a hand-written `.ico`).
+   Pointing anything at the versioned `WindowsApps\Claude_<version>\...\Claude.exe`
+   goes blank after the next update deletes that folder. Saving an HICON through
+   a "save icon" API keeps only the 1-bit mask (grey icon); don't.
 
-5. **Claude 3.x data move vs. custom profiles.** Claude 3.x moves the stock
-   data to `%LOCALAPPDATA%\Claude-Data\<family>` and records it as a
+5. **Claude 3.x data move vs. custom profiles.** Claude 3.x moves the stock data
+   to `%LOCALAPPDATA%\Claude-Data\<family>` and records it as a
    `.user-data-left.<family>` marker in the folder's MSIX package copy
-   (`%LOCALAPPDATA%\Packages\<family>\LocalCache\Roaming\<leaf>`). A custom
+   (`%LOCALAPPDATA%\Packages\<family>\LocalCache\Roaming\<path>`). A custom
    `--user-data-dir` is honoured (`[user-data-move] stay_chosen_folder` in the
    profile's `main.log`) **only while no such marker exists** for it; 2.x builds
    wrote one into custom profiles too, after which every profile opened the stock
-   account. `Launch-Claude.ps1` renames a stale marker to `*.bak` before launch
-   -- keep that. Folders outside `%APPDATA%` have no package copy and are immune.
+   account. `claude.ClearStaleDataMarker` renames a stale marker to `*.bak`
+   before each launch: keep that. Folders outside `%APPDATA%` are immune.
 
-## Optional second isolation layer (`CLAUDE_CONFIG_DIR`)
+6. **Profile data stays directly under `%APPDATA%`** (`Claude-<name>`): the
+   Cowork VM service looks for `rootfs.vhdx` at `%APPDATA%\<folder>\vm_bundles`
+   regardless of `--user-data-dir`.
+
+## Second isolation layer (`CLAUDE_CONFIG_DIR`)
 
 `--user-data-dir` isolates the **Claude Desktop login** only. The embedded
-**Claude Code / Cowork** still reads the shared `~/.claude` store (memory,
-settings) regardless of which profile launched it. To isolate that too, a
-profile can point `CLAUDE_CONFIG_DIR` at a dedicated directory:
+Claude Code / Cowork reads `~/.claude` regardless. A profile's `configDir` is
+passed as `CLAUDE_CONFIG_DIR` in the launched app's environment (the Claude
+Code it spawns inherits it). A profile **without** one gets the variable
+**removed** from the environment, so it never inherits another's store. The
+stock-login profile has no `configDir` (normal `~\.claude`).
 
-- `Launch-Claude.ps1 -ConfigDir <path>` sets `$env:CLAUDE_CONFIG_DIR` before
-  `Start-Process`. The child app (and any `claude-code` it spawns) inherits it.
-- `launch.vbs` forwards an optional **2nd argument** as that config dir.
-- `Setup.ps1 -ConfigDir @{ Personal = '<path>' }` (a hashtable) wires a profile's
-  shortcut to pass the 3rd `wscript` argument.
+## Taskbar identity
 
-This is **additive and optional** — omitting it keeps the shared `~/.claude`
-store, which is the default. Don't make it mandatory or hard-code a path.
+The taskbar groups by **AppUserModelID**. All profiles are the same packaged
+`Claude.exe`, so each window is stamped `Claude.Profile.<alnum name>` with a
+relaunch command (`claude-profilesw.exe launch "<name>"`), display name and icon
+(`win.StampWindows`, via `SHGetPropertyStoreForWindow`). Desktop shortcuts get
+the same id (`win.WriteShortcut` with `AppID`). The two **must stay identical**,
+and `profiles.AppIDSuffix` must not change: existing pins are keyed on it.
 
-## Taskbar identity (`AppId.ps1`)
+- Stamping is **best-effort** and must never fail a launch.
+- Electron creates its window asynchronously: stamping polls, is idempotent,
+  and stops ~5 s after the first stamp.
+- Grouped mode (`"taskbar": "grouped"`) skips stamping.
+- Windows blocks scripted pinning by design; don't fake it via the `Taskband`
+  registry blob.
 
-The taskbar groups windows by **AppUserModelID**, not by process or command
-line. All profiles are the same packaged `Claude.exe`, so without intervention
-they collapse into one taskbar button, and a pinned shortcut never lights up
-(its target is `wscript.exe`). Each profile therefore gets `Claude.Profile.<Name>`
-written into **both** the `.lnk` (`Setup.ps1` -> `Set-ShortcutAppId`) and the
-live window (`Launch-Claude.ps1` -> `Set-WindowAppId`). **The two ids must stay
-identical** -- if they diverge, a pinned icon and its running window split into
-two buttons.
+## Tray + profile registry
 
-Notes for changes here:
-- Stamping is **best-effort**: a failure must never break the launch.
-- The window stamp is applied by polling, because Electron creates its window
-  asynchronously; keep it idempotent.
-- Windows blocks *scripted* taskbar pinning by design. Do not try to fake it by
-  writing the `Taskband` registry blob -- print instructions instead.
-
-## Tray launcher + profile registry
-
-- `bin\profiles.json` is the **single source of truth** for which profiles
-  exist (`profiles.<Name>.dataDir/configDir/isDefault`, plus top-level
-  `defaultProfile` and `taskbar` = `separate|grouped`). Read/write it only via
-  `ProfileStore.ps1` (`Read-ProfileStore` / `Save-ProfileStore`), which keeps
-  unknown keys. `Arm-ClaudeLogin.ps1` also reads it.
-- `Setup.ps1` **merges** into the registry: profiles not named in `-Profile`
-  are kept, recorded folders are kept, and with no `-Profile` it refreshes the
-  existing set. Never make a re-run forget tray-added profiles.
-- `ClaudeTray.ps1` rebuilds its menu from the registry on every open and
-  launches only through `launch.vbs` -> `Launch-Claude.ps1`, so exe resolution,
-  the marker cleanup and taskbar stamping stay in one place. Don't duplicate
-  launch logic in the tray.
-- Running detection (`Get-RunningClaudeInstance`): Electron *main* process =
+- `profiles.json` is the **single source of truth** for which profiles exist.
+  Read/write it only through `internal/profiles`, which keeps profile order (the
+  menu order), matches names case-insensitively, accepts a UTF-8 BOM (written by
+  the PowerShell version) and keeps unknown top-level keys.
+- `setup` **merges** (`Store.Merge`): profiles it isn't told about are kept,
+  recorded folders are kept, no `--profile` means "refresh what's there". Never
+  make a re-run forget a profile.
+- Running detection (`claude.Running`): an Electron *main* process =
   `...\app\Claude.exe` without `--type=`; no `--user-data-dir` means the stock
-  `%APPDATA%\Claude`. Match on the exe path, never just the image name: Claude
+  `%APPDATA%\Claude`. Match on the exe path, never only the image name: Claude
   Code ships its own `claude.exe` under `%APPDATA%\Claude`.
-- WinForms handlers read their target from the item's `.Tag`. Don't use
-  `.GetNewClosure()`: it moves the handler out of script scope and hides the
-  script's functions.
-- Windows PowerShell 5.1 leaves `$PSScriptRoot` empty in a `param()` default
-  under `-File`; resolve script-relative paths in the body.
+- The tray builds its menu fresh on every click (`TrackPopupMenu` with
+  `TPM_RETURNCMD`), runs launches in goroutines (they wait for stamping), and
+  re-adds its icon on the `TaskbarCreated` message (Explorer restart). One tray
+  per session via the named mutex `Local\ClaudeProfilesTray` (the name the
+  PowerShell tray used).
+- `install.StopTray` stops only trays of **its own** install folder.
 
-## Layout
+## Two builds of one program
 
-```
-scripts/
-  Launch-Claude.ps1   # resolve exe + Start-Process with --user-data-dir; -ConfigDir sets CLAUDE_CONFIG_DIR; -ProfileName stamps the taskbar identity
-  launch.vbs          # run the .ps1 hidden (no console window); finds the .ps1 next to itself; args: data dir, [config dir], [profile name]
-  AppId.ps1           # dot-sourced helper: Set-/Get-ShortcutAppId + Set-WindowAppId (AppUserModelID via IPropertyStore)
-  ProfileStore.ps1    # dot-sourced helper: profiles.json read/write, name validation, derived paths, running-instance detection, tray shortcuts
-  ClaudeTray.ps1      # system-tray launcher (WinForms NotifyIcon): open/show/sign in/quit per profile, Add profile, settings
-  tray.vbs            # starts ClaudeTray.ps1 hidden
-  Setup.ps1           # installer: copies scripts to %USERPROFILE%\ClaudeProfiles\bin, extracts bin\claude.ico, merges profiles.json, installs + starts the tray; desktop shortcuts only with -DesktopShortcuts
-  Uninstall.ps1       # full: tray, shortcuts, router (data with -RemoveData); with -Profile: just those registry entries
-  Arm-ClaudeLogin.ps1, ClaudeOpenShim.ps1, Test-ClaudeRouting.ps1   # claude:// login router (docs/PROTOCOL-ROUTING.md)
-  Build-Exe.ps1       # optional: wrap Launch-Claude.ps1 into an .exe via ps2exe
-```
+`tools/build` builds `cmd/claude-profiles` twice:
+- `claude-profilesw.exe`: `-H windowsgui -X main.gui=true`. It's what
+  shortcuts, the Startup entry, taskbar relaunch and the `claude://` handler
+  run. It never shows a console. Errors and output go to a message box.
+- `claude-profiles.exe`: the console build for terminals.
+
+Started with no arguments, the windowless build runs the tray, or (from a
+download that isn't installed yet) offers to run `setup`.
 
 ## Conventions
 
-- **PowerShell** is the primary language. Keep scripts dependency-free — only
-  built-in cmdlets and `WScript.Shell` COM. The only optional external piece is
-  `ps2exe` in `Build-Exe.ps1`.
-- Scripts must run **without admin rights**.
-- Keep everything **idempotent**: re-running `Setup.ps1` should just refresh.
-- Resolve user paths via `$env:USERPROFILE`, `$env:APPDATA`, and
-  `[Environment]::GetFolderPath('Desktop')` — never hard-code `C:\Users\<name>`.
-- Use comment-based help (`.SYNOPSIS` / `.PARAMETER`) on every script.
-- **Never name a local the same as a typed parameter.** PowerShell variable
-  names are case-insensitive, so `$dataDir = '<path>'` assigns to a
-  `[hashtable]$DataDir` parameter and throws a conversion error. Prefix locals
-  instead (`$profileData`, `$profileConfig`).
-- **`-File` does not parse arguments.** `powershell.exe -File Setup.ps1 -Profile
-  A,B` passes the literal string `"A,B"` as one element. `Setup.ps1` splits
-  embedded commas back apart; keep that normalisation if you touch the params.
+- Go, standard library + `golang.org/x/sys` only. No cgo, no UI frameworks.
+- Win32/COM lives in `internal/win` (and the tray's own window code in
+  `internal/tray/winapi.go`). COM vtable calls go through `iface.call`, marked
+  `//go:uintptrescapes`; convert pointers **inline** in the call
+  (`uintptr(unsafe.Pointer(p))`), never in a helper that returns a `uintptr`.
+- Keep the pure logic (profiles, command-line parsing, router state) free of
+  Win32 calls and unit-tested.
+- Must work **without admin rights**: HKCU only, per-user folders only.
+- Resolve user folders via `%APPDATA%`, `%USERPROFILE%`, `%LOCALAPPDATA%` and
+  known-folder ids. Never hard-code `C:\Users\<name>`.
+- Everything idempotent: re-running `setup` just refreshes.
+- `gofmt`, `go vet` and `go test` must be clean (CI enforces it).
 
 ## Testing changes
 
-There is no automated test suite (it's OS/GUI integration). To verify by hand:
-
 ```powershell
-# 1) Resolve + launch an isolated instance:
-.\scripts\Launch-Claude.ps1 -ProfileDir "$env:TEMP\claude-test"
-
-# 2) Confirm it launched with the right flag:
-Get-CimInstance Win32_Process -Filter "Name='Claude.exe'" |
-    Where-Object { $_.CommandLine -like '*claude-test*' } |
-    Select-Object ProcessId, CommandLine
+go vet ./... ; go test ./...
+go run ./tools/build
+dist\claude-profiles.exe doctor --no-ping        # finds Claude, lists running instances
 ```
 
-A successful run shows `Claude.exe --user-data-dir=...\claude-test` and creates
-a populated `claude-test` folder (Local Storage, lockfile, etc.).
-
-To verify config isolation, add `-ConfigDir` and confirm the env var reaches the
-child process:
+Try setup without touching the real install:
 
 ```powershell
-.\scripts\Launch-Claude.ps1 -ProfileDir "$env:TEMP\claude-test" -ConfigDir "$env:TEMP\claude-cfg-test"
-# The launched process inherits CLAUDE_CONFIG_DIR=...\claude-cfg-test;
-# the directory is created if missing.
+dist\claude-profiles.exe setup --install-dir $env:TEMP\cp-test --no-routing --no-tray
+& $env:TEMP\cp-test\bin\claude-profiles.exe add zz-test --data-dir $env:TEMP\zz-data --config-dir $env:TEMP\zz-cfg
+& $env:TEMP\cp-test\bin\claude-profiles.exe launch zz-test    # opens a signed-out window
+& $env:TEMP\cp-test\bin\claude-profiles.exe quit zz-test
 ```
 
-To test Setup / the tray without touching the real install, use a throwaway
-`-InstallDir` with `-NoProtocolRouting -NoTray`, then start that copy's tray
-directly. A tray that dies at startup shows its error this way:
-
-```powershell
-.\scripts\Setup.ps1 -InstallDir "$env:TEMP\cp-test" -NoProtocolRouting -NoTray
-powershell -NoProfile -STA -File "$env:TEMP\cp-test\bin\ClaudeTray.ps1"
-```
-
-Only one tray runs per session (named mutex), so stop the installed one first.
+Do not `arm`, `sign-in` or run `setup` without `--no-routing` from a test copy:
+that repoints the user's real `claude://` registration at the test exe. The
+tray UI, Settings picker and real sign-ins are covered by
+[MANUAL-TEST.md](MANUAL-TEST.md).
 
 ## Git workflow
 
-One branch: **`main`**. Commit straight to it; there is no `develop`, no
-release branch and no deploy. Use a short-lived topic branch + PR only when a
-change wants review first.
+One branch: **`main`**. Commit straight to it; there is no `develop`. Use a
+short-lived topic branch + PR only when a change wants review first.
 
-- `ci.yml` runs **PSScriptAnalyzer** (errors only) on pushes and PRs to `main`.
-- AI-assisted commits are **authored by the
-  repo owner** (the configured git identity) with **Claude as the committer**:
+- `ci.yml` (windows-latest): gofmt, vet, test, build, upload the exes.
+- `release.yml`: pushing a `v*` tag builds amd64 + arm64 and publishes a GitHub
+  release with zips.
+- AI-assisted commits are **authored by the repo owner** (the configured git
+  identity) with **Claude as the committer**:
   ```bash
   GIT_COMMITTER_NAME="Claude" GIT_COMMITTER_EMAIL="noreply@anthropic.com" git commit -m "..."
   ```
@@ -198,4 +165,6 @@ change wants review first.
 
 - Codex / other apps (this repo is Claude-only by design).
 - Modifying the Claude app's files or signing/repackaging it.
+- Copying session data between profiles (account *switching*): profiles stay
+  side by side.
 - Anything requiring admin elevation.

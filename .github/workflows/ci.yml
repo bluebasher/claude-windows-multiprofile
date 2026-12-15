@@ -7,20 +7,27 @@ on:
     branches: [main]
 
 jobs:
-  lint:
-    name: PSScriptAnalyzer
-    runs-on: ubuntu-latest
+  test:
+    name: vet, test, build
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Analyze PowerShell scripts
-        shell: pwsh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        shell: bash
         run: |
-          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
-          $issues = Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error
-          if ($issues) {
-            $issues | Format-Table -AutoSize
-            Write-Error "PSScriptAnalyzer found $($issues.Count) error(s)."
-            exit 1
-          }
-          Write-Host "No PSScriptAnalyzer errors."
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "Not gofmt-ed:"; echo "$unformatted"; exit 1; fi
+
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go run ./tools/build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claude-profiles-windows-amd64
+          path: dist/*.exe

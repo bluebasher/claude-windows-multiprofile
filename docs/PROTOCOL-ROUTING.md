@@ -50,24 +50,23 @@ Use it as a tripwire together with process inspection:
 
 ```powershell
 # 1) Fire a real OS-level activation (exercises the whole chain — not the same
-#    as invoking the shim script directly):
+#    as running `claude-profiles open-url` directly):
 Start-Process "claude://test/ping"
 
-# 2) Did the shim get it?
+# 2) Did the router get it?
 Get-Content "$env:USERPROFILE\ClaudeProfiles\bin\route.log" -Tail 3
 
 # 3) What actually launched, and with which profile?
-Get-CimInstance Win32_Process -Filter "Name='Claude.exe'" |
-    Select-Object ProcessId, CommandLine
+claude-profiles list
 ```
 
-- **A fresh `route.log` line** ⇒ your activation reached the shim ⇒ UserChoice
+- **A fresh `route.log` line** ⇒ your activation reached the router ⇒ UserChoice
   points at the router (layer 1). Good.
 - **No new line, but Claude opened** ⇒ the activation resolved at layer 2 or 3
   (MSIX manifest / classic key), never touching the router ⇒ the router is not
   the chosen handler. Fix the registration (re-pick in Settings, see §5).
 
-`scripts\Test-ClaudeRouting.ps1` automates all three checks.
+`claude-profiles doctor` automates all three checks.
 
 **Empirical proof of the layer-2 bypass:** with the router registered only in
 the classic key, *all* instances closed, and the router "armed," a `claude://`
@@ -113,42 +112,36 @@ Get-Item "HKCU:\Software\Classes\claude\shell\open\command" |
 Remove-Item "$env:LOCALAPPDATA\AnthropicClaude" -Recurse -Force
 ```
 
-`Test-ClaudeRouting.ps1` reports the leftover automatically.
+`claude-profiles doctor` reports the leftover automatically.
 
 > **Uninstall-order caveat.** If you uninstall the *old* Squirrel app through
 > Windows, its uninstaller may delete the **shared** classic `claude` key —
-> including a router command you put there. Re-run the router registration
-> (`Setup.ps1`) afterwards, or re-arm (`Arm-ClaudeLogin.ps1` reasserts the
-> classic key). Because UserChoice (layer 1) is the operative registration once
+> including a router command you put there. Re-run `claude-profiles setup`
+> afterwards, or re-arm (`claude-profiles arm <name>` reasserts the classic
+> key). Because UserChoice (layer 1) is the operative registration once
 > chosen, this is usually cosmetic — but reassert to keep the state coherent.
 
 ---
 
-## 3. The PowerShell 5.1 quoting trap
+## 3. The argument-quoting trap
 
-Windows PowerShell 5.1's `Start-Process -ArgumentList` joins array elements with
-spaces **but does not quote them**. A profile path with spaces therefore
-splinters into several argv entries; Chromium reads `--user-data-dir` as ending
-at the first space and silently creates a profile at the *truncated* path — so
-the token lands in a **third** profile nobody intended.
+A profile path with spaces must reach Chromium as **one** argument. If it is
+split (as Windows PowerShell 5.1's `Start-Process -ArgumentList` does with an
+unquoted array), Chromium reads `--user-data-dir` as ending at the first space
+and silently creates a profile at the *truncated* path, so the token lands in a
+**third** profile nobody intended:
 
-```powershell
-# BROKEN — array elements are space-joined, unquoted:
-Start-Process $exe -ArgumentList @("--user-data-dir=$target", $Url)
-#   target = C:\Users\John Doe\…\Claude-Client A
-#   -> Chromium sees --user-data-dir=C:\Users\John   (truncated at first space!)
-
-# FIXED — build ONE pre-quoted string yourself:
-$argStr = "--user-data-dir=`"$target`" `"$Url`""
-Start-Process $exe -ArgumentList $argStr
-#   -> --user-data-dir="C:\Users\John Doe\…\Claude-Client A" "claude://…"
+```
+target = C:\Users\John Doe\…\Claude-Client A
+BROKEN: --user-data-dir=C:\Users\John Doe\…   -> Chromium sees C:\Users\John
+FIXED:  "--user-data-dir=C:\Users\John Doe\…\Claude-Client A" "claude://…"
 ```
 
-This repo factors the builder into `Get-ClaudeLaunchArgString`
-(in `ClaudeOpenShim.ps1`) and unit-tests it in `tests\Test-ArgBuilder.ps1`,
-including the spaces-in-path case, so a regression fails CI-style locally rather
-than silently misrouting a token. Any code in this repo that launches Claude
-with a path must use the same single-pre-quoted-string pattern.
+The Go launcher passes each argument separately to `os/exec`, which quotes them
+by the standard Windows rules, so the path stays intact. Reading command lines
+back (to tell which profile a running `Claude.exe` belongs to) uses the same
+rules in `SplitCommandLine`, unit-tested with spaces, quotes and backslashes in
+`internal/claude`.
 
 ---
 
@@ -160,8 +153,9 @@ The router reads a one-line marker file, `target.txt`:
   profile).
 - any path → launch with `--user-data-dir="<path>"`.
 
-You set it with `Arm-ClaudeLogin.ps1 -Profile <name>` **immediately before** a
-login. After the shim fires once, it **resets the marker to `default`**.
+You set it with the tray's **Sign in to ▸ <name>** (or `claude-profiles sign-in
+<name>` / `arm <name>`) **immediately before** a login. After the router fires
+once, it **resets the marker to `default`**.
 
 ### Why explicit one-shot arming (not "last-launched")
 
@@ -184,22 +178,22 @@ arming instead:
 
 | Symptom during a login | Meaning | Fix |
 |---|---|---|
-| **No new line at all** | Activation never reached the shim → handler chain resolved at MSIX manifest / classic key. Registration problem. | Re-pick the router in Settings (§5); verify with `Test-ClaudeRouting.ps1`. |
-| **Line with the *wrong* target** | Shim ran, but the marker held the wrong profile. Arming-state problem. | You forgot to arm, or armed the wrong profile. Re-arm before retrying. |
+| **No new line at all** | Activation never reached the router → handler chain resolved at MSIX manifest / classic key. Registration problem. | Re-pick the router in Settings (§5); verify with `claude-profiles doctor`. |
+| **Line with the *wrong* target** | The router ran, but the marker held the wrong profile. Arming-state problem. | You forgot to arm, or armed the wrong profile. Re-arm before retrying. |
 | **Line with the right target, but token still wrong** | Delivery reached the right profile dir, but Chromium may have received a truncated path. | Check the running process's `--user-data-dir` (§3 quoting). |
-| **Line reads `ERROR: Claude.exe not found`** | MSIX package not resolvable. | Confirm the app is installed (`Get-AppxPackage *Claude*`). |
+| **Line reads `ERROR: Claude Desktop is not installed`** | MSIX package not resolvable. | Confirm the app is installed (`claude-profiles doctor`). |
 
 ---
 
 ## 5. Operational realities
 
-- **"Console Window Host" in Settings.** The Settings link-type picker labels a
-  candidate handler after the **first executable in its registered command**,
-  not after its Capabilities `ApplicationName`. The router's command begins with
-  `conhost --headless …`, so it appears as **"Console Window Host."** This is
-  cosmetic. It is *not* fixed (the fix — a renamed copy of `powershell.exe` — has
-  EDR/SmartScreen/servicing downsides). Pick "Console Window Host"; that is the
-  router.
+- **How the router is labelled in Settings.** The Settings link-type picker
+  labels a candidate handler after the **executable in its registered command**,
+  not after its Capabilities `ApplicationName`. The router's command is
+  `"…\claude-profilesw.exe" open-url "%1"`, so look for **claude-profilesw**.
+  (The PowerShell version ran `conhost --headless powershell …` and showed up as
+  "Console Window Host". Its ProgId, `ClaudeShim.claude`, is reused, so a choice
+  made back then keeps working after `setup` repoints it at the exe.)
 - **Windows occasionally resets UserChoice.** Feature updates and app
   re-registration can clear your choice (usually surfaced as a dismissable "how
   do you want to open this?" toast). The fix is simply to re-pick the router in
@@ -209,12 +203,12 @@ arming instead:
 - **The router is now in the critical path for ALL `claude://` activations.** A
   broken router = silently dead deep links (logins, "open in app" links). The
   tell is **absence** of a `route.log` line. If routing ever misbehaves and you
-  need stock behaviour back immediately, run `Uninstall.ps1` (or
-  `Uninstall.ps1 -KeepRouting:$false`) — Windows falls back to the MSIX manifest
-  registration automatically.
-- **Registry values must be literal expanded paths.** `Set-ItemProperty` writes
-  `REG_SZ`, which does **not** expand `%USERPROFILE%`-style variables. The setup
-  scripts always write fully-resolved paths.
+  need stock behaviour back immediately, run `claude-profiles uninstall`
+  (keeps your logins) — Windows falls back to the MSIX manifest registration
+  automatically.
+- **Registry values must be literal expanded paths.** The handler command is a
+  `REG_SZ`, which does **not** expand `%USERPROFILE%`-style variables; `setup`
+  always writes fully-resolved paths.
 
 ---
 
@@ -226,7 +220,7 @@ window. Two consequences for multi-profile use:
 
 1. **Profile data must live directly under `%APPDATA%`.** The native VM service
    resolves the VM image (`rootfs.vhdx`) at `%APPDATA%\<dir-name>\vm_bundles`,
-   **ignoring** `--user-data-dir`. `Setup.ps1` therefore derives isolated
+   **ignoring** `--user-data-dir`. `setup` and the tray therefore derive isolated
    profiles as `%APPDATA%\Claude-<name>`. A data dir anywhere else makes Cowork
    fail with **"VHDX file not found."**
    - **No junctions/symlinks** for `vm_bundles` — the VM service refuses to open
@@ -287,7 +281,7 @@ resting state. See §4.
 **Automate the UserChoice pick (currently the one manual step).** Windows lets
 only a *user* set a protocol default, protected by a per-user hash on the
 `UserChoice` key. Zoltak's `_userchoice.py` computes a valid hash and writes
-`UserChoice` directly. Porting that algorithm to PowerShell would let `Setup.ps1`
+`UserChoice` directly. Porting that algorithm to Go would let `setup`
 register the router with **no** Settings visit, and re-assert it automatically
 after Windows resets it. Requirements when this is done:
 

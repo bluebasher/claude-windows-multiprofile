@@ -1,0 +1,35 @@
+name: Release
+
+# Push a tag like v1.0.0 to publish a GitHub release with both exes.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - run: go test ./...
+
+      - name: Build
+        shell: bash
+        run: |
+          for arch in amd64 arm64; do
+            go run ./tools/build -version "$GITHUB_REF_NAME" -arch "$arch" -out "dist/$arch"
+            (cd "dist/$arch" && 7z a "../claude-profiles-$GITHUB_REF_NAME-windows-$arch.zip" *.exe)
+          done
+
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --generate-notes
