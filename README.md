@@ -218,8 +218,11 @@ into one Claude button. There are two modes, under tray → **Settings**:
   only takes taskbar space **while it is open**, and you can tell the windows
   apart at a glance.
 - **Group all profiles in one taskbar button.** Windows keep the normal Claude
-  id and share one button. That saves space, but the thumbnails all read
-  "Claude".
+  id and share one button, which saves space.
+
+In both modes, while the tray runs, each profile's window is titled
+`<Name> · Claude`, so the thumbnails you see when hovering the taskbar, and
+Alt+Tab, show which window is which profile.
 
 To keep a profile pinned anyway, right-click its running taskbar button →
 **Pin to taskbar**. The window carries a relaunch command, so the pin reopens

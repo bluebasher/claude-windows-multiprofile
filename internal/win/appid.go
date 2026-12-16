@@ -101,10 +101,49 @@ func className(hwnd windows.HWND) string {
 }
 
 // isClaudeWindow keeps Chromium's real top-level windows (class
-// Chrome_WidgetWin_*, title "Claude") and skips the hidden IME/DDE helper
-// windows Electron creates with the same class.
+// Chrome_WidgetWin_*, title "Claude" or one LabelWindows gave it) and skips
+// the hidden IME/DDE helper windows Electron creates with the same class.
 func isClaudeWindow(hwnd windows.HWND) bool {
-	return strings.HasPrefix(className(hwnd), "Chrome_WidgetWin_") && windowText(hwnd) == "Claude"
+	return strings.HasPrefix(className(hwnd), "Chrome_WidgetWin_") && isClaudeTitle(windowText(hwnd))
+}
+
+// --- window titles -----------------------------------------------------------
+
+const titleSuffix = " · Claude"
+
+// ProfileTitle is the title LabelWindows gives a profile's window. The name
+// comes first: taskbar thumbnails and Alt+Tab cut long titles off at the end.
+func ProfileTitle(name string) string { return name + titleSuffix }
+
+func isClaudeTitle(t string) bool { return t == "Claude" || strings.HasSuffix(t, titleSuffix) }
+
+var procSendMessageTimeoutW = user32.NewProc("SendMessageTimeoutW")
+
+const (
+	wmSetText        = 0x000C
+	smtoAbortIfHung  = 0x0002
+	setTextTimeoutMS = 1000
+)
+
+// LabelWindows titles pid's Claude windows with title, so the taskbar
+// thumbnails, Alt+Tab and the window's own title tell the profiles apart (all
+// of them are titled "Claude" otherwise). Only windows whose title differs are
+// touched; call it again to undo Claude resetting the title. Best effort.
+func LabelWindows(pid uint32, title string) {
+	t, err := windows.UTF16PtrFromString(title)
+	if err != nil {
+		return
+	}
+	for _, hwnd := range topLevelWindows(pid) {
+		if !isClaudeWindow(hwnd) || windowText(hwnd) == title {
+			continue
+		}
+		// WM_SETTEXT (what SetWindowText sends to another process's window)
+		// with a timeout, so a hung Claude can't hang the caller.
+		var result uintptr
+		procSendMessageTimeoutW.Call(uintptr(hwnd), wmSetText, 0, uintptr(unsafe.Pointer(t)),
+			smtoAbortIfHung, setTextTimeoutMS, uintptr(unsafe.Pointer(&result)))
+	}
 }
 
 // HasVisibleWindow reports whether pid shows a Claude window. Closing Claude's

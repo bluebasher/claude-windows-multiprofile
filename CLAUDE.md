@@ -76,6 +76,11 @@ and `profiles.AppIDSuffix` must not change: existing pins are keyed on it.
 - Electron creates its window asynchronously: stamping polls, is idempotent,
   and stops ~5 s after the first stamp.
 - Grouped mode (`"taskbar": "grouped"`) skips stamping.
+- Window **titles** are separate from the id and apply in both modes: the tray
+  re-titles every running profile's window `<name> · Claude` every 2 s
+  (`win.LabelWindows`, `WM_SETTEXT` with a timeout), so taskbar thumbnails and
+  Alt+Tab tell profiles apart. Window detection (`isClaudeWindow`) must keep
+  accepting both `Claude` and `* · Claude`.
 - Windows blocks scripted pinning by design; don't fake it via the `Taskband`
   registry blob.
 
@@ -93,7 +98,7 @@ and `profiles.AppIDSuffix` must not change: existing pins are keyed on it.
   `%APPDATA%\Claude`. Match on the exe path, never only the image name: Claude
   Code ships its own `claude.exe` under `%APPDATA%\Claude`. Closing Claude's
   window only hides it, so `Instance.Visible` (a visible `Chrome_WidgetWin_*`
-  "Claude" window) separates **open** from **in background**
+  "Claude" or "<name> · Claude" window) separates **open** from **in background**
   (`claude.StateFor`).
 - The tray builds its menu fresh on every click (`TrackPopupMenu` with
   `TPM_RETURNCMD`), runs launches in goroutines (they wait for stamping), and
