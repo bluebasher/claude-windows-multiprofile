@@ -154,21 +154,29 @@ The router reads a one-line marker file, `target.txt`:
 - any path → launch with `--user-data-dir="<path>"`.
 
 You set it with the tray's **Sign in to ▸ <name>** (or `claude-profiles sign-in
-<name>` / `arm <name>`) **immediately before** a login. After the router fires
-once, it **resets the marker to `default`**.
+<name>` / `arm <name>`) **immediately before** a login. The first link that
+arrives starts a **10-minute sign-in window** (a `used <time>` line is added to
+`target.txt`); links within it go to the same profile, and the first link after
+it **resets the marker to `default`**. Re-arming starts a fresh window.
 
-### Why explicit one-shot arming (not "last-launched")
+The window exists because one login can produce several links: if the first
+attempt fails and you retry from the app's sign-in screen, the retry carries the
+same OAuth `state`. A strictly one-shot marker sent those retries to the stock
+profile, which rejected them with *"This sign-in expired or was started in
+another browser"*.
+
+### Why explicit, short-lived arming (not "last-launched")
 
 Zoltak's prior art (see §8) routes callbacks to the *last-launched* profile —
-implicit and zero-touch. This repo deliberately chooses **explicit, one-shot**
-arming instead:
+implicit and zero-touch. This repo deliberately chooses **explicit,
+short-lived** arming instead:
 
 - **Last-launched misroutes a real case.** Launch work, then later re-auth your
   *personal* account: the personal callback routes to *work* because work was
   launched more recently. Explicit arming states intent per login.
 - **The resting state must be safe.** The dangerous failure mode is a *sticky*
   marker: a personal re-auth landing in the work profile weeks later
-  "succeeds," so it's invisible. Resetting to `default` after every fire makes
+  "succeeds," so it's invisible. Resetting to `default` once the sign-in window closes makes
   the safe (stock/personal) profile the resting state — an un-armed activation
   can only ever land somewhere harmless.
 
@@ -271,7 +279,7 @@ isolation (that's the `--user-data-dir` layer).
 
 **Design difference vs. Zoltak (worth internalising):** last-launched routing is
 frictionless but misroutes the "personal re-auth while work was launched more
-recently" case; explicit one-shot arming trades a small manual step for a safe
+recently" case; explicit, short-lived arming trades a small manual step for a safe
 resting state. See §4.
 
 ---

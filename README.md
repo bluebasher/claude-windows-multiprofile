@@ -246,7 +246,8 @@ profile you chose.
 2. **To sign in**: tray → **Sign in to ▸ <profile>**, then sign in in the window
    that opens. Or run `claude-profiles sign-in <profile>`.
 
-   Arming is one-shot: after the sign-in arrives, the router goes back to the
+   Arming is short-lived: the first sign-in link and any retries within 10
+   minutes of it go to that profile. After that the router goes back to the
    stock profile, so a later re-auth can't silently land in the wrong place.
 
 3. **Verify** anytime: `claude-profiles doctor`.

@@ -4,9 +4,9 @@
 // Windows hands every such link to one registered handler, so with several
 // profiles running a sign-in can land in the wrong one. The router is that
 // handler: before a sign-in you "arm" it for a profile (target.txt names the
-// profile's data folder), the next link is delivered to that profile, and the
-// target resets to the stock profile so a later sign-in can't silently land in
-// the wrong place.
+// profile's data folder), the next link and any retries within SignInWindow
+// are delivered to that profile, and then the target resets to the stock
+// profile so a later sign-in can't silently land in the wrong place.
 //
 // See docs/PROTOCOL-ROUTING.md for the delivery chain (UserChoice > MSIX
 // manifest > classic key) and route.log triage.
@@ -152,18 +152,45 @@ func Arm(binDir, exe, target string) error {
 	return os.WriteFile(targetFile(binDir), []byte(target+"\r\n"), 0o644)
 }
 
-// TakeTarget returns the armed target and resets it to DefaultTarget: arming
-// is one-shot on purpose. A sticky target would let a re-auth weeks later
-// "succeed" into the wrong profile, invisibly.
-func TakeTarget(binDir string) string {
-	target := DefaultTarget
+// SignInWindow is how long an armed target keeps receiving links after the
+// first one arrives. One sign-in can produce several claude:// links (a
+// failed attempt retried from the app's sign-in screen); they all belong to
+// the armed profile. Delivering only the first made the retries land in the
+// stock profile, which rejects them as "started in another browser".
+const SignInWindow = 10 * time.Minute
+
+const usedPrefix = "used "
+
+// TakeTarget returns the armed target. The first link starts SignInWindow;
+// links within it go to the same target, and after it the target resets to
+// DefaultTarget. Arming stays short-lived on purpose: a sticky target would
+// let a re-auth weeks later "succeed" into the wrong profile, invisibly.
+func TakeTarget(binDir string) string { return takeTarget(binDir, time.Now()) }
+
+func takeTarget(binDir string, now time.Time) string {
+	target, used := DefaultTarget, time.Time{}
 	if data, err := os.ReadFile(targetFile(binDir)); err == nil {
-		if t := strings.TrimSpace(strings.TrimPrefix(string(data), "\xEF\xBB\xBF")); t != "" {
+		lines := strings.Split(strings.TrimPrefix(string(data), "\xEF\xBB\xBF"), "\n")
+		if t := strings.TrimSpace(lines[0]); t != "" {
 			target = t
 		}
+		if len(lines) > 1 {
+			if s, ok := strings.CutPrefix(strings.TrimSpace(lines[1]), usedPrefix); ok {
+				used, _ = time.Parse(time.RFC3339, s)
+			}
+		}
+	}
+	switch {
+	case target == DefaultTarget:
+	case used.IsZero():
+		// First link of this sign-in: start the window.
+		_ = os.WriteFile(targetFile(binDir), []byte(target+"\r\n"+usedPrefix+now.Format(time.RFC3339)+"\r\n"), 0o644)
+		return target
+	case now.Sub(used) < SignInWindow:
+		return target
 	}
 	_ = os.WriteFile(targetFile(binDir), []byte(DefaultTarget+"\r\n"), 0o644)
-	return target
+	return DefaultTarget
 }
 
 // Log appends one line to route.log, the first thing to check when a
