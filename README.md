@@ -7,8 +7,41 @@ them from **one tray icon**, not one shortcut per account.
 
 The official Claude Desktop app (Microsoft Store / claude.ai) supports **one
 account at a time** and refuses to open a second window. This is a small
-(~4 MB) Go program that works around that. It doesn't patch or copy the app,
+(~8 MB) Go program that works around that. It doesn't patch or copy the app,
 needs no admin rights, and has no runtime dependencies.
+
+<p align="center"><img src="docs/tray-menu.png" alt="The tray menu: five profiles, two open and one in the background, with Sign in to, Open data folder, Quit, Add profile, Settings and the update status" width="335"></p>
+
+## What it can do
+
+- **Several accounts open at once.** Each profile is a separate Claude Desktop
+  instance with its own login, chats and settings. Run them all at the same
+  time; nothing is copied or swapped between them.
+- **One tray icon for everything.** Click a profile to open it or bring its
+  window forward. The menu shows which profiles are **open** and which are
+  still running **in background** after you closed the window.
+- **Keep your current login.** Your existing Claude account becomes the
+  *stock login* profile, so nothing about it changes. Every other profile is
+  isolated.
+- **Add profiles in seconds.** **Add profile...** asks for a name and creates
+  the folders. Sign in, and you're done.
+- **Sign-ins land in the right window.** Browser and SSO logins come back
+  through a `claude://` link. **Sign in to ▸** sends the next one to the
+  profile you pick, even with several profiles open.
+- **Separate Claude Code / Cowork memory.** Each isolated profile gets its own
+  `~\.claude-<name>`, so agents in one account never read another account's
+  memory or settings.
+- **Tell windows apart.** Each profile can have its own taskbar button and pin
+  (or share one). Window titles start with the profile name, so taskbar
+  thumbnails and Alt+Tab show which is which.
+- **Quit one profile** without touching the others (**Quit ▸**).
+- **Updates itself.** On startup the tray installs the newest
+  [GitHub release](https://github.com/bluebasher/claude-windows-multiprofile/releases).
+  Later releases light up **Update to v…** in the menu.
+- **Survives Claude updates.** The versioned Claude install path is looked up
+  on every launch, and icons point at a stable copy.
+- **Safe and small.** No admin rights, nothing in the Claude app is modified,
+  one ~8 MB exe, and a command line for everything the menu does.
 
 ---
 
