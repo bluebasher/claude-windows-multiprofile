@@ -124,6 +124,7 @@ safe: it refreshes the install and keeps every profile.
                         Start with Windows
                         Edit profiles.json / Open install folder
  ──────────────────────────────────
+ Update to v1.2.0          (greyed "Up to date (v1.1.0)" when there is none)
  Exit tray
 ```
 
@@ -143,6 +144,9 @@ safe: it refreshes the install and keeps every profile.
 - **Add profile...** asks for a name and creates `%APPDATA%\Claude-<name>` and
   `~\.claude-<name>`, records them in `profiles.json`, and offers to open the new
   profile to sign in. Nothing else to install or pin.
+- **Update to v…** installs the newest
+  [GitHub release](https://github.com/bluebasher/claude-windows-multiprofile/releases).
+  It is only enabled when there is a newer one. See [Updates](#updates).
 - **Exit tray** closes only the tray; Claude windows keep running. Start it again
   from **Start → Claude Profiles**.
 
@@ -168,6 +172,22 @@ same program. Use the first in a terminal. Shortcuts, taskbar pins and
 | `setup [options]` | install or refresh; `claude-profiles help` lists the options |
 | `uninstall [--remove-data] [--keep-routing]` | remove tray, shortcuts, router |
 | `doctor [--no-ping]` | check the install, the router and running instances |
+| `update [--check]` | install the newest GitHub release (`--check`: only report) |
+
+### Updates
+
+The tray checks the GitHub releases 15 seconds after it starts. If there is a
+newer version, it installs it right away. After that it checks every 6 hours
+and turns on **Update to v…** in the menu when it finds one. An update
+downloads the release zip for your CPU, checks its sha256 against the one
+GitHub publishes, and runs a normal `setup` from the new exe with your current
+choices (router, autostart, every profile). Then it restarts the tray, which
+shows a notification with the new version. Claude windows keep running.
+
+Only release builds (`v1.2.3`) update themselves at startup. A build from
+source (`v1.2.3-4-gabcdef`) only gets the menu item, and a `dev` build never
+updates. A new version reaches other machines when a `v*` tag is pushed (see
+[Development](#development)).
 
 ### Profiles and `profiles.json`
 
@@ -274,6 +294,8 @@ login-loop trap, `route.log` triage) are in
 ├── claude.ico             # Claude icon copied to a stable path (survives updates)
 └── target.txt, route.log  # login-router state + log (created on first use)
 
+%LOCALAPPDATA%\ClaudeProfiles-update\  # last downloaded update (replaced each time)
+
 Start menu\Programs\Claude Profiles.lnk            # starts the tray
 Start menu\Programs\Startup\Claude Profiles.lnk    # ...at login (toggle in tray)
 HKCU\Software\Classes\ClaudeShim.claude            # the claude:// router
@@ -360,6 +382,7 @@ The code is in `cmd/claude-profiles` (commands) and `internal/`:
 | `router` | `claude://` |
 | `install` | setup/uninstall |
 | `tray` | tray UI |
+| `update` | GitHub release check, download, hand-over |
 | `win` | Win32/COM |
 
 The only dependency is `golang.org/x/sys`. The UI parts need a real machine:

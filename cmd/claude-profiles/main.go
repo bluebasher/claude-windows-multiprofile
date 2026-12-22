@@ -11,6 +11,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"github.com/bluebasher/claude-windows-multiprofile/internal/profiles"
 	"github.com/bluebasher/claude-windows-multiprofile/internal/router"
 	"github.com/bluebasher/claude-windows-multiprofile/internal/tray"
+	"github.com/bluebasher/claude-windows-multiprofile/internal/update"
 	"github.com/bluebasher/claude-windows-multiprofile/internal/win"
 )
 
@@ -67,10 +69,13 @@ Install
                              delete the per-profile desktop shortcuts
   uninstall [--remove-data] [--keep-routing] [--install-dir DIR]
   doctor [--no-ping]       check the install and claude:// routing
+  update [--check]         install the latest GitHub release (the tray also does
+                           this when it starts)
 
 Internal (used by Windows)
   open-url <url>           the claude:// handler
   arm <name>               route the next claude:// sign-in to <name>
+  apply-update             run by a downloaded update to install itself
   version
 `
 
@@ -108,7 +113,13 @@ func run(args []string, out io.Writer) error {
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "tray":
-		return tray.Run(env)
+		fs := flag.NewFlagSet("tray", flag.ContinueOnError)
+		fs.SetOutput(out)
+		from := fs.String("updated-from", "", "")
+		if _, err := parse(fs, rest); err != nil {
+			return err
+		}
+		return tray.Run(env, tray.Options{Version: version, UpdatedFrom: *from})
 	case "list":
 		return list(env, out)
 	case "launch", "open":
@@ -159,6 +170,10 @@ func run(args []string, out io.Writer) error {
 		return uninstall(rest, out)
 	case "doctor":
 		return doctor(env, rest, out)
+	case "update":
+		return selfUpdate(env, rest, out)
+	case "apply-update":
+		return applyUpdate(rest, out)
 	case "version":
 		fmt.Fprintln(out, "claude-profiles", version)
 		return nil
@@ -175,7 +190,7 @@ func firstRunOrTray(env core.Env, out io.Writer) error {
 	if _, err := os.Stat(env.StorePath()); err == nil {
 		self, _ := os.Executable()
 		if _, err := os.Stat(env.GUIExe()); err == nil || profiles.SamePath(filepath.Dir(self), env.BinDir) {
-			return tray.Run(env)
+			return tray.Run(env, tray.Options{Version: version})
 		}
 	}
 	answer := win.Message(0, "Claude Profiles",
@@ -348,6 +363,59 @@ func uninstall(args []string, out io.Writer) error {
 	}
 	r, err := install.Uninstall(o)
 	if r != nil {
+		printReport(out, r)
+	}
+	return err
+}
+
+func selfUpdate(env core.Env, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	fs.SetOutput(out)
+	check := fs.Bool("check", false, "only report whether an update is available")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	rel, err := update.Latest(context.Background(), version)
+	if err != nil {
+		return err
+	}
+	if _, ok := update.ParseVersion(version); !ok {
+		fmt.Fprintf(out, "This is a development build (%s); the latest release is %s.\n"+
+			"Download it from %s and run setup to switch to it.\n", version, rel.Tag, rel.PageURL)
+		return nil
+	}
+	if !update.IsNewer(rel.Tag, version) {
+		fmt.Fprintf(out, "Up to date: %s (latest release %s).\n", version, rel.Tag)
+		return nil
+	}
+	fmt.Fprintf(out, "Update available: %s -> %s\n  %s\n", version, rel.Tag, rel.PageURL)
+	if *check {
+		return nil
+	}
+	exe, err := update.Download(context.Background(), rel, version)
+	if err != nil {
+		return err
+	}
+	if err := update.Start(exe, filepath.Dir(env.BinDir), version, 0); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Installing %s into %s; the tray restarts when it is done.\n", rel.Tag, env.BinDir)
+	return nil
+}
+
+// applyUpdate runs from a freshly downloaded exe (update.Start) and installs it.
+// It shows nothing on success: the restarted tray announces the new version.
+func applyUpdate(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("apply-update", flag.ContinueOnError)
+	fs.SetOutput(out)
+	installDir := fs.String("install-dir", "", "install folder")
+	from := fs.String("from", "", "version being replaced")
+	wait := fs.Uint("wait", 0, "process to wait for")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	r, err := install.ApplyUpdate(*installDir, *from, uint32(*wait))
+	if err != nil && r != nil {
 		printReport(out, r)
 	}
 	return err

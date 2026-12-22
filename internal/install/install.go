@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -29,6 +30,7 @@ type Options struct {
 	NoAutostart            bool
 	DesktopShortcuts       bool
 	RemoveDesktopShortcuts bool
+	TrayArgs               []string // arguments for the tray Setup starts
 }
 
 // Report is what Setup did, line by line, plus anything the user must do.
@@ -156,13 +158,56 @@ func Setup(o Options) (*Report, error) {
 		} else if err := win.WriteShortcut(StartupShortcut(), trayShortcut(env)); err == nil {
 			r.add("Starts with Windows: %s", StartupShortcut())
 		}
-		if err := startDetached(env.GUIExe()); err != nil {
+		if err := startDetached(env.GUIExe(), o.TrayArgs...); err != nil {
 			r.add("WARNING: could not start the tray: %v", err)
 		} else {
 			r.add("Tray launcher started (look for the Claude icon in the notification area, maybe under '^')")
 		}
 	}
 	return r, nil
+}
+
+// ApplyUpdate installs the running (newly downloaded) exe over the install in
+// installDir. It is `setup` with the choices the install already has: the
+// claude:// router stays registered only if it was, autostart stays as it is,
+// and every profile is kept. waitPID is the tray that started the update; it
+// exits by itself and is waited for so its exe can be replaced.
+func ApplyUpdate(installDir, from string, waitPID uint32) (*Report, error) {
+	if installDir == "" {
+		installDir = core.DefaultInstallDir()
+	}
+	if waitPID != 0 && !win.WaitExit(waitPID, 15*time.Second) {
+		win.Terminate([]uint32{waitPID})
+		win.WaitExit(waitPID, 5*time.Second)
+	}
+	// Keep the router and autostart only where they point at this install, so
+	// updating a second (test) install never takes them from the real one.
+	binDir := filepath.Join(installDir, "bin")
+	ours := func(s string) bool { return strings.Contains(strings.ToLower(s), strings.ToLower(binDir+`\`)) }
+	owns := func(lnk string) bool {
+		target, _, _, err := win.ReadShortcut(lnk)
+		return err == nil && ours(target)
+	}
+	trayArgs := []string{"tray", "--updated-from", from}
+	o := Options{
+		InstallDir: installDir,
+		NoRouting:  !ours(router.ReadStatus().ProgIDCommand),
+		// Setup rewrites the Start menu shortcut and adds or deletes the
+		// Startup one; leave both alone unless they are this install's.
+		NoTray:      !owns(StartMenuShortcut()),
+		NoAutostart: !owns(StartupShortcut()),
+		TrayArgs:    trayArgs,
+	}
+	r, err := Setup(o)
+	gui := filepath.Join(binDir, core.GUIExe)
+	switch {
+	case err != nil:
+		// The old tray is gone: bring back whichever version is installed.
+		_ = startDetached(gui)
+	case o.NoTray:
+		_ = startDetached(gui, trayArgs...)
+	}
+	return r, err
 }
 
 // copyExes copies both builds from the running exe's folder into binDir.

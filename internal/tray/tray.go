@@ -27,18 +27,26 @@ const title = "Claude Profiles"
 // ErrAlreadyRunning means another tray of this user session is running.
 var ErrAlreadyRunning = errors.New("the tray is already running")
 
+// Options for Run.
+type Options struct {
+	Version     string // this build's version, for the update check
+	UpdatedFrom string // set by apply-update: the version this one replaced
+}
+
 type trayApp struct {
 	env            core.Env
+	opts           Options
 	hwnd           windows.HWND
 	icon           windows.Handle
 	taskbarCreated uint32
 	actions        map[uintptr]func()
+	updates        updateState
 }
 
 var app *trayApp // the window procedure needs to reach it
 
 // Run shows the tray icon and blocks until "Exit tray".
-func Run(env core.Env) error {
+func Run(env core.Env, opts Options) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -53,7 +61,7 @@ func Run(env core.Env) error {
 	defer windows.CloseHandle(mutex)
 
 	win.EnableDPIAwareness()
-	app = &trayApp{env: env}
+	app = &trayApp{env: env, opts: opts}
 	if err := registerClass("ClaudeProfilesTray", windows.NewCallback(wndProc)); err != nil {
 		return err
 	}
@@ -72,6 +80,10 @@ func Run(env core.Env) error {
 	app.notify(nimAdd, title)
 	defer app.notify(nimDelete, "")
 	go app.labelWindows()
+	go app.watchUpdates()
+	if opts.UpdatedFrom != "" {
+		app.balloon("Claude Profiles updated", fmt.Sprintf("Now running %s (was %s).", opts.Version, opts.UpdatedFrom))
+	}
 
 	var m msg
 	for {
@@ -243,6 +255,7 @@ func (a *trayApp) showMenu() {
 	b.item(settings, "Edit profiles.json", 0, func() { _ = startDetached("notepad.exe", a.env.StorePath()) })
 	b.item(settings, "Open install folder", 0, func() { _ = win.Open(a.env.BinDir) })
 	b.separator(menu)
+	a.updateItem(b, menu)
 	b.item(menu, "Exit tray", 0, func() { procDestroyWindow.Call(uintptr(a.hwnd)) })
 
 	var pt point

@@ -61,6 +61,8 @@ const (
 	nifMessage = 0x1
 	nifIcon    = 0x2
 	nifTip     = 0x4
+	nifInfo    = 0x10
+	niifInfo   = 0x1
 
 	mfString    = 0x0000
 	mfGrayed    = 0x0001

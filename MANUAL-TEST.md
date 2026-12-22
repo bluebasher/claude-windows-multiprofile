@@ -86,6 +86,20 @@ and run that copy's exes. Only one tray runs per session, so exit the real one f
 - [ ] `claude-profiles uninstall --remove-data` also deletes isolated profile
       folders, but **never** `%APPDATA%\Claude` or `~\.claude`.
 
-## 7. Recovery: "Windows reset my UserChoice"
+## 7. Updates
+
+Needs two releases on GitHub (install the older one from its zip).
+
+- [ ] `claude-profiles update --check` reports the newer release.
+- [ ] Restart the tray: about 15 s later it exits, comes back, and a
+      notification says "Now running <new> (was <old>)". `claude-profiles
+      version` shows the new version; profiles, router and autostart are as
+      before; open Claude windows were not touched.
+- [ ] On an up-to-date install the menu shows a greyed **Up to date (<version>)**.
+- [ ] A build from source (`go run ./tools/build`, installed with `setup`)
+      does not update itself at startup but shows **Update to <tag>** when a
+      newer release exists; clicking it updates.
+
+## 8. Recovery: "Windows reset my UserChoice"
 
 - [ ] Re-pick **claude-profilesw** in Settings, then `claude-profiles doctor`.

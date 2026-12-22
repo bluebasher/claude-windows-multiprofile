@@ -2,6 +2,7 @@ package win
 
 import (
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -105,6 +106,18 @@ func Terminate(pids []uint32) {
 			windows.CloseHandle(h)
 		}
 	}
+}
+
+// WaitExit waits up to timeout for pid to end. It returns true when the
+// process is gone (or never existed).
+func WaitExit(pid uint32, timeout time.Duration) bool {
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		return true
+	}
+	defer windows.CloseHandle(h)
+	ev, _ := windows.WaitForSingleObject(h, uint32(timeout/time.Millisecond))
+	return ev == windows.WAIT_OBJECT_0
 }
 
 // SameFile compares two Windows paths case-insensitively.

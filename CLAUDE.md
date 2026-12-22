@@ -109,6 +109,26 @@ and `profiles.AppIDSuffix` must not change: existing pins are keyed on it.
   PowerShell tray used).
 - `install.StopTray` stops only trays of **its own** install folder.
 
+## Self-update (`internal/update`)
+
+- The tray checks `releases/latest` of `update.Repo` 15 s after it starts and
+  **installs** a newer release then; later checks (every 6 h) only enable the
+  **Update to v…** menu item. `claude-profiles update` does the same by hand.
+- Only clean release versions (`vX.Y.Z`) auto-install; `git describe` builds get
+  the menu item only, `dev` never updates. A release is what `release.yml`
+  publishes for a `v*` tag; the asset name (`claude-profiles-<tag>-windows-<arch>.zip`)
+  is shared between the two, so keep them in step.
+- Hand-over: the tray downloads into `%LOCALAPPDATA%\ClaudeProfiles-update`
+  (sha256 checked against GitHub's asset digest), starts the **new** exe's
+  `apply-update --wait <tray pid>`, then closes itself. `install.ApplyUpdate`
+  waits for it, then runs `Setup` with the install's current choices and
+  restarts the tray with `--updated-from` (a balloon). It keeps the router,
+  autostart and Start menu shortcut only where they already point at **this**
+  install, so updating a test copy never takes them from the real one. On
+  failure it restarts the installed tray.
+- `apply-update` must stay a command of every future build: the previous
+  version always runs the next version's exe with it.
+
 ## Two builds of one program
 
 `tools/build` builds `cmd/claude-profiles` twice:
