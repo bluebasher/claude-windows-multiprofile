@@ -101,21 +101,45 @@ func className(hwnd windows.HWND) string {
 }
 
 // isClaudeWindow keeps Chromium's real top-level windows (class
-// Chrome_WidgetWin_*, title "Claude" or one LabelWindows gave it) and skips
-// the hidden IME/DDE helper windows Electron creates with the same class.
+// Chrome_WidgetWin_*, a Claude title, see isClaudeTitle) and skips the hidden
+// IME/DDE helper windows Electron creates with the same class and no title.
 func isClaudeWindow(hwnd windows.HWND) bool {
 	return strings.HasPrefix(className(hwnd), "Chrome_WidgetWin_") && isClaudeTitle(windowText(hwnd))
 }
 
 // --- window titles -----------------------------------------------------------
 
-const titleSuffix = " · Claude"
+const labelSep = " · "
 
-// ProfileTitle is the title LabelWindows gives a profile's window. The name
-// comes first: taskbar thumbnails and Alt+Tab cut long titles off at the end.
-func ProfileTitle(name string) string { return name + titleSuffix }
+// claudeTitleSuffixes end the titles Claude gives its window: plain "Claude"
+// before anything is open, "<conversation> — Claude" once one is (3.x+), and
+// "<name> · Claude" as labelled from a plain one. Hyphen and en dash are
+// accepted too, in case a build switches dashes.
+var claudeTitleSuffixes = []string{labelSep + "Claude", " — Claude", " – Claude", " - Claude"}
 
-func isClaudeTitle(t string) bool { return t == "Claude" || strings.HasSuffix(t, titleSuffix) }
+func isClaudeTitle(t string) bool {
+	if t == "Claude" {
+		return true
+	}
+	for _, s := range claudeTitleSuffixes {
+		if strings.HasSuffix(t, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// ProfileTitle is the title LabelWindows gives a profile's window that is now
+// titled current: the profile name in front of Claude's own title ("<name> ·
+// Claude", or "<name> · <conversation> — Claude"), so the conversation stays
+// visible. The name comes first: taskbar thumbnails and Alt+Tab cut long
+// titles off at the end. A title that already starts with the name is kept.
+func ProfileTitle(name, current string) string {
+	if strings.HasPrefix(current, name+labelSep) {
+		return current
+	}
+	return name + labelSep + current
+}
 
 var procSendMessageTimeoutW = user32.NewProc("SendMessageTimeoutW")
 
@@ -125,17 +149,23 @@ const (
 	setTextTimeoutMS = 1000
 )
 
-// LabelWindows titles pid's Claude windows with title, so the taskbar
-// thumbnails, Alt+Tab and the window's own title tell the profiles apart (all
-// of them are titled "Claude" otherwise). Only windows whose title differs are
-// touched; call it again to undo Claude resetting the title. Best effort.
-func LabelWindows(pid uint32, title string) {
-	t, err := windows.UTF16PtrFromString(title)
-	if err != nil {
-		return
-	}
+// LabelWindows puts the profile name in front of pid's Claude window titles
+// (ProfileTitle), so the taskbar thumbnails, Alt+Tab and the window's own
+// title tell the profiles apart (Claude titles them all alike otherwise). Only
+// windows not labelled yet are touched; call it again to relabel after Claude
+// changes the title (it does on every conversation switch). Best effort.
+func LabelWindows(pid uint32, name string) {
 	for _, hwnd := range topLevelWindows(pid) {
-		if !isClaudeWindow(hwnd) || windowText(hwnd) == title {
+		if !isClaudeWindow(hwnd) {
+			continue
+		}
+		current := windowText(hwnd)
+		title := ProfileTitle(name, current)
+		if title == current {
+			continue
+		}
+		t, err := windows.UTF16PtrFromString(title)
+		if err != nil {
 			continue
 		}
 		// WM_SETTEXT (what SetWindowText sends to another process's window)

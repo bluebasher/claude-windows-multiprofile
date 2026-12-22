@@ -112,7 +112,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 // window, or one whose title Claude reset, shows plain "Claude".
 const labelInterval = 2 * time.Second
 
-// labelWindows keeps every running profile's window titled "<name> · Claude"
+// labelWindows keeps every running profile's window title prefixed "<name> · "
 // (win.LabelWindows), so taskbar thumbnails and Alt+Tab tell them apart. It
 // works for profiles opened any way (tray, shortcut, claude:// link, Start
 // menu for the stock one) and in both taskbar modes. Runs until the tray exits.
@@ -126,7 +126,7 @@ func (a *trayApp) labelWindows() {
 		for _, in := range instances {
 			for _, p := range store.Profiles {
 				if profiles.SamePath(in.DataDir, p.DataDir) {
-					win.LabelWindows(in.PID, win.ProfileTitle(p.Name))
+					win.LabelWindows(in.PID, p.Name)
 					break
 				}
 			}
